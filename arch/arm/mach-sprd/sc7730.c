@@ -62,6 +62,7 @@
 #define AON_APB_PHYS		0x402e0000
 #define AON_APB_EB0		0x00
 #define AON_EB0_CA7_TS1		BIT(29)
+#define AON_EB0_IPI		BIT(21)	/* IPI registers: AP <-> modem interrupts */
 #define AON_APB_TS_CFG		0x28
 #define TS_CFG_CSYSREQ		(BIT(8) | BIT(10) | BIT(12))
 #define AON_CLK_CA7_TS_CFG	0x402d004c
@@ -96,7 +97,8 @@ static void __init sc7730_counter_init(void)
 	}
 
 	if (aon && clk && ts1) {
-		writel_relaxed(readl_relaxed(aon + AON_APB_EB0) | AON_EB0_CA7_TS1,
+		/* the IPI block hangs the bus when its clock is off (SIPC, modem) */
+		writel_relaxed(readl_relaxed(aon + AON_APB_EB0) | AON_EB0_CA7_TS1 | AON_EB0_IPI,
 			       aon + AON_APB_EB0);
 		writel_relaxed((readl_relaxed(clk) & ~3) | CA7_TS_SEL_26M, clk);
 		writel_relaxed(readl_relaxed(aon + AON_APB_TS_CFG) | TS_CFG_CSYSREQ,

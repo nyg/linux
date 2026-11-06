@@ -249,6 +249,27 @@ config SPRD_SC7730_PM_DOMAINS
 	  Also programs the GPU core clock on power-up. Stop-gap until
 	  there are power domain and clock drivers for this SoC.
 
+config SPRD_CPROC
+	bool "SC7730 modem (CP) loader and control"
+	depends on ARCH_SPRD && OF
+	help
+	  Loads and starts the modem core (CP) of the SC7730 through
+	  /proc/cpw (modem, dsp, start, stop, status, wdtirq, mem), as the
+	  Samsung 3.10 kernel does, for the SM-T561 (3G) and for tests on
+	  the Wi-Fi model, which carries the same modem firmware. Ported
+	  from sprd_cproc.c of the Samsung kernel sources (GPL-2.0).
+
+config SPRD_SIPC
+	bool "Spreadtrum SIPC shared-memory IPC with the modem"
+	depends on ARCH_SPRD && OF
+	select NET
+	help
+	  Message rings (smsg), the shared memory pool (smem), data
+	  channels (sbuf, sblock) and the spipe, stty and seth devices
+	  between the application processor and the modem core of the
+	  SC7730 (SM-T561 3G). Ported from the Samsung 3.10 kernel sources
+	  (GPL-2.0).
+
 config SPRD_SC2723_PMIC
 	bool "SC2723 PMIC regmap and interrupts (bring-up glue)"
 	depends on ARCH_SPRD && OF
