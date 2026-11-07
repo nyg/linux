@@ -308,12 +308,25 @@ static struct snd_soc_dai_driver sprd_vbc_dai = {
 	.ops = &sprd_vbc_dai_ops,
 };
 
+/*
+ * With the codec keeping the speaker path powered through suspend
+ * (sc2723 keep_on_suspend), the digital DACs must keep running too: an
+ * analog DAC without its sigma-delta modulator in front of a powered
+ * amplifier is audible (0079). dac_off_in_suspend restores the old way.
+ */
+static bool dac_off_in_suspend;
+module_param(dac_off_in_suspend, bool, 0644);
+MODULE_PARM_DESC(dac_off_in_suspend,
+		 "stop the digital DACs in system suspend (only with sc2723 keep_on_suspend=0)");
+
 static int sprd_vbc_suspend(struct snd_soc_component *component)
 {
 	struct sprd_vbc *v = snd_soc_component_get_drvdata(component);
+	u32 bits = ADC_EN_L | ADC_EN_R;
 
-	sprd_vbc_rmw(v->dp + AUD_TOP_CTL,
-		     DAC_EN_L | DAC_EN_R | ADC_EN_L | ADC_EN_R, 0);
+	if (dac_off_in_suspend)
+		bits |= DAC_EN_L | DAC_EN_R;
+	sprd_vbc_rmw(v->dp + AUD_TOP_CTL, bits, 0);
 	return 0;
 }
 
@@ -395,6 +408,20 @@ static int sprd_vbc_probe(struct platform_device *pdev)
 	udelay(10);
 	sprd_vbc_aon_rmw(v, AON_RST0, RST0_AUD, 0);
 	sprd_vbc_clear_da(v);
+	/*
+	 * Start the digital DACs (muted, 48 kHz) at probe and keep them
+	 * running: the codec's DAPM powers the speaker amplifier before the
+	 * first trigger, and an analog DAC whose sigma-delta modulator starts
+	 * behind a powered amplifier pops (first sound after boot). With
+	 * dac_off_in_suspend unset they then never stop.
+	 */
+	if (!dac_off_in_suspend) {
+		sprd_vbc_rmw(v->dp + AUD_DAC_CTL, DAC_RATE | DAC_MUTE_EN,
+			     FIELD_PREP(DAC_RATE, 1) | DAC_MUTE_EN);
+		sprd_vbc_rmw(v->dp + AUD_SDM_CTL0, SDM_DODVL,
+			     FIELD_PREP(SDM_DODVL, 7));
+		sprd_vbc_rmw(v->dp + AUD_TOP_CTL, 0, DAC_EN_L | DAC_EN_R);
+	}
 	/* AD digital gain on at 0 dB, so the control below sets it directly */
 	writel(AD0_DG_EN | AD1_DG_EN | AD_DG_0DB << 8 | AD_DG_0DB,
 	       v->vbc + ADDG01CTL);

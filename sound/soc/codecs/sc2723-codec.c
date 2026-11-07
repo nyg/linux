@@ -508,6 +508,16 @@ static const struct snd_soc_dapm_route sc2723_dapm_routes[] = {
  * module enable, no sleep power-down, one analog reset, AUDIF and 6.5 MHz
  * clocks with TX inversion, no ADSYNC reuse, 32 kHz and crystal.
  */
+/*
+ * Like the vendor machine driver (sprd-asoc-card.c, board_late_probe), keep
+ * the output paths powered through system suspend: powering the speaker
+ * amplifier up again on the first sound after a suspend pops. Read at probe.
+ */
+static bool keep_on_suspend = true;
+module_param(keep_on_suspend, bool, 0444);
+MODULE_PARM_DESC(keep_on_suspend,
+		 "keep playback paths and amplifiers powered through system suspend (no pop on resume)");
+
 static int sc2723_codec_component_probe(struct snd_soc_component *c)
 {
 	struct sc2723_codec *codec = snd_soc_component_get_drvdata(c);
@@ -546,6 +556,15 @@ static int sc2723_codec_component_probe(struct snd_soc_component *c)
 				      8 << 8 | 8 << 4);
 	snd_soc_component_update_bits(c, ANA_CDC9, GENMASK(15, 4),
 				      12 << 10 | 12 << 4);
+	if (keep_on_suspend) {
+		struct snd_soc_dapm_context *dapm =
+			snd_soc_component_to_dapm(c);
+
+		snd_soc_dapm_ignore_suspend(dapm, "Playback");
+		snd_soc_dapm_ignore_suspend(dapm, "SPK");
+		snd_soc_dapm_ignore_suspend(dapm, "HPOL");
+		snd_soc_dapm_ignore_suspend(dapm, "HPOR");
+	}
 	return 0;
 }
 
