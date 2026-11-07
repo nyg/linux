@@ -483,10 +483,22 @@ static int sm5502_muic_cable_handler(struct sm5502_muic_info *info,
 	int ret;
 
 	/* Get the type of attached or detached cable */
-	if (attached)
-		cable_type = sm5502_muic_get_cable_type(info);
-	else
+	if (attached) {
+		ret = sm5502_muic_get_cable_type(info);
+		/*
+		 * An unidentifiable state (e.g. VBUS appearing next to an
+		 * OTG cable) must not make us forget the cable that is
+		 * attached: the detach would then match nothing and the
+		 * cable state would stay set for good.
+		 */
+		if (ret == -EINVAL)
+			return 0;
+		if (ret < 0)
+			return ret;
+		cable_type = ret;
+	} else {
 		cable_type = prev_cable_type;
+	}
 	prev_cable_type = cable_type;
 
 	switch (cable_type) {
