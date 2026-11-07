@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Samsung Galaxy Tab E 9.6 3G (SM-T561, "gtel3g"): the SM-T560 board plus
+ * the modem core of the SC7730 with its SIPC channels. The board revisions
+ * 0-11 all use this tree (the display, panel supplies and touch are the
+ * same on the T561 revisions seen so far, revision 10 verified from the
+ * Samsung device trees), see the notes in lineageos/README.md.
+ *
+ * Differences taken from the Samsung gtel3g rev09/rev10 trees: 32 MiB for
+ * the modem core with a 12 MiB modem image, rmnet0-2 network devices.
+ * Not done yet: SIM detect (GPIO 162), SAR sensor SX9500 (I2C 0x28),
+ * charger parameters.
+ */
+#include "sc7730-samsung-gtelwifi.dts"
+#include "sc7730-modem.dtsi"
+
+/ {
+	compatible = "samsung,gtel3g", "samsung,gtelwifi", "sprd,sc7730";
+	sprd,sc-id = <8830  0 0x20000>, <8830  1 0x20000>, <8830  2 0x20000>,
+		     <8830  3 0x20000>, <8830  4 0x20000>, <8830  5 0x20000>,
+		     <8830  6 0x20000>, <8830  7 0x20000>, <8830  8 0x20000>,
+		     <8830  9 0x20000>, <8830 10 0x20000>, <8830 11 0x20000>;
+};
+
+&{/reserved-memory/cp-modem@88000000} {
+	reg = <0x88000000 0x2000000>;
+};
+
+&sipc { status = "okay"; };
+
+&scproc_cpw {
+	status = "okay";
+	reg = <0x88000000 0x2000000>,
+	      <0x50000000 0xc>,
+	      <0x402b0000 0x10000>;
+
+	modem {
+		reg = <0x88300000 0xc00000>;
+	};
+};
+
+/ {
+	spipe-cpw { status = "okay"; };
+	slog-cpw { status = "okay"; };
+	stty-cpw { status = "okay"; };
+	seth0-cpw { status = "okay"; };
+	seth1-cpw { status = "okay"; };
+	seth2-cpw { status = "okay"; };
+};
