@@ -459,6 +459,12 @@ static int sc2723_fgu_get_property(struct power_supply *psy,
 				    fgu->info->charge_full_design_uah);
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+	/*
+	 * No capacity learning (yet): full is the design value. Android's
+	 * battery stats take the capacity from charge_full when there is
+	 * one, else from power_profile.xml (07.11.: "2 mAh").
+	 */
+	case POWER_SUPPLY_PROP_CHARGE_FULL:
 		val->intval = fgu->info->charge_full_design_uah;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
@@ -508,6 +514,7 @@ static const enum power_supply_property sc2723_fgu_props[] = {
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CHARGE_NOW,
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_CHARGE_FULL,
 	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
 	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
 	POWER_SUPPLY_PROP_TEMP,
