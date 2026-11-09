@@ -381,8 +381,10 @@ static int sprd_dispc_plane_atomic_check(struct drm_plane *plane,
 	u32 pitch;
 	int ret;
 
-	if (!new->crtc)
+	if (!new->crtc) {
+		new->visible = false;
 		return 0;
+	}
 	crtc_state = drm_atomic_get_new_crtc_state(state, new->crtc);
 	ret = drm_atomic_helper_check_plane_state(new, crtc_state,
 						  DRM_PLANE_NO_SCALING,
@@ -770,7 +772,8 @@ static int sprd_dispc_atomic_check(struct drm_device *drm,
 	ret = drm_atomic_helper_check(drm, state);
 	if (ret)
 		return ret;
-	if (!img->visible || !osd->visible || img->crtc != osd->crtc)
+	if (!img->crtc || !img->fb || !osd->crtc || !osd->fb ||
+	    !img->visible || !osd->visible || img->crtc != osd->crtc)
 		return 0;
 	if (img->crtc_y + img->crtc_h <= osd->crtc_y ||
 	    osd->crtc_y + osd->crtc_h <= img->crtc_y)
