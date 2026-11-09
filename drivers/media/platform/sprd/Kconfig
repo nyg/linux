@@ -8,6 +8,7 @@ config VIDEO_SC7730_DCAM
 	depends on VIDEO_DEV && OF && COMMON_CLK
 	depends on ARCH_SPRD || COMPILE_TEST
 	depends on PM
+	select MFD_SYSCON
 	select MEDIA_CONTROLLER
 	select V4L2_FWNODE
 	select VIDEO_V4L2_SUBDEV_API
@@ -19,3 +20,13 @@ config VIDEO_SC7730_DCAM
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called sc7730-dcam.
+
+config VIDEO_SC7730_VSP
+	bool "Spreadtrum SC7730 privileged VSP bridge"
+	depends on ARCH_SPRD && OF && PM
+	select MFD_SYSCON
+	help
+	  Register mapping, coherent buffers, clocks and interrupt waiting
+	  for the SCX35 vendor video decoder API. This raw DMA interface
+	  requires CAP_SYS_RAWIO and is intended for decoder bring-up.
+	  Only one acquisition may own the engine at a time.

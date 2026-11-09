@@ -684,3 +684,7 @@
 	sprd,read-neg-delay = <0x04>;
 	status = "okay";
 };
+
+&vsp {
+	status = "okay";
+};

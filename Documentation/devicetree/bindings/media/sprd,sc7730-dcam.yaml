@@ -32,7 +32,6 @@ properties:
     items:
       - description: DCAM registers
       - description: CSI-2 host registers
-      - description: MM AHB registers (bus gates and resets)
       - description: MM clock configuration registers
       - description: AON APB registers
 
@@ -40,9 +39,12 @@ properties:
     items:
       - const: dcam
       - const: csi
-      - const: mm-ahb
       - const: mm-clk
       - const: aon-apb
+
+  sprd,mm-ahb:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Shared MM AHB syscon for bus gates and resets.
 
   interrupts:
     maxItems: 1
@@ -104,6 +106,7 @@ required:
   - compatible
   - reg
   - reg-names
+  - sprd,mm-ahb
   - interrupts
   - power-domains
   - '#clock-cells'
@@ -118,9 +121,10 @@ examples:
     camera@60800000 {
         compatible = "sprd,sc7730-dcam";
         reg = <0x60800000 0x1000>, <0x60c00000 0x1000>,
-              <0x60d00000 0x100>, <0x60e00000 0x100>,
+              <0x60e00000 0x100>,
               <0x402e0000 0x100>;
-        reg-names = "dcam", "csi", "mm-ahb", "mm-clk", "aon-apb";
+        reg-names = "dcam", "csi", "mm-clk", "aon-apb";
+        sprd,mm-ahb = <&mm_ahb>;
         interrupts = <GIC_SPI 45 IRQ_TYPE_LEVEL_HIGH>;
         power-domains = <&pmu_domains 1>;
         #clock-cells = <0>;

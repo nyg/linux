@@ -38,6 +38,8 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
+#include <linux/mfd/syscon.h>
+#include <linux/regmap.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -209,7 +211,7 @@ struct dcam {
 	struct device *dev;
 	void __iomem *base;
 	void __iomem *csi;
-	void __iomem *mmahb;
+	struct regmap *mmahb;
 	void __iomem *mmclk;
 	void __iomem *aon;
 	int irq;
@@ -261,12 +263,13 @@ static int dcam_runtime_resume(struct device *dev)
 	struct dcam *d = dev_get_drvdata(dev);
 
 	/* the MM domain (genpd) is on; its clock muxes reset with it */
-	dcam_rmw(d->mmahb + MM_AHB_EB, 0, EB_MM_CKG);
-	dcam_rmw(d->mmahb + MM_GEN_CKG, 0, CKG_MM_AXI);
+	regmap_update_bits(d->mmahb, MM_AHB_EB, EB_MM_CKG, EB_MM_CKG);
+	regmap_update_bits(d->mmahb, MM_GEN_CKG, CKG_MM_AXI, CKG_MM_AXI);
 	writel(3, d->mmclk + MM_CLK_AHB);
-	dcam_rmw(d->mmahb + MM_AHB_EB, 0, EB_DCAM | EB_CSI);
-	dcam_rmw(d->mmahb + MM_GEN_CKG, 0,
-		 CKG_CPHY_CFG | CKG_MIPI_CSI | CKG_DCAM_AXI);
+	regmap_update_bits(d->mmahb, MM_AHB_EB, EB_DCAM | EB_CSI, EB_DCAM | EB_CSI);
+	regmap_update_bits(d->mmahb, MM_GEN_CKG,
+			   CKG_CPHY_CFG | CKG_MIPI_CSI | CKG_DCAM_AXI,
+			   CKG_CPHY_CFG | CKG_MIPI_CSI | CKG_DCAM_AXI);
 	dcam_rmw(d->mmclk + MM_CLK_DCAM, 0x3, 2);
 	dcam_rmw(d->mmclk + MM_CLK_SENSOR, SENSOR_MASK, SENSOR_48M_DIV2);
 	return 0;
@@ -276,9 +279,9 @@ static int dcam_runtime_suspend(struct device *dev)
 {
 	struct dcam *d = dev_get_drvdata(dev);
 
-	dcam_rmw(d->mmahb + MM_GEN_CKG,
-		 CKG_CPHY_CFG | CKG_MIPI_CSI | CKG_SENSOR | CKG_DCAM_AXI, 0);
-	dcam_rmw(d->mmahb + MM_AHB_EB, EB_DCAM | EB_CSI, 0);
+	regmap_update_bits(d->mmahb, MM_GEN_CKG,
+			   CKG_CPHY_CFG | CKG_MIPI_CSI | CKG_SENSOR | CKG_DCAM_AXI, 0);
+	regmap_update_bits(d->mmahb, MM_AHB_EB, EB_DCAM | EB_CSI, 0);
 	return 0;
 }
 
@@ -299,13 +302,13 @@ static int dcam_mclk_enable(struct clk_hw *hw)
 	struct dcam *d = to_dcam_mclk(hw);
 
 	dcam_rmw(d->mmclk + MM_CLK_SENSOR, SENSOR_MASK, SENSOR_48M_DIV2);
-	dcam_rmw(d->mmahb + MM_GEN_CKG, 0, CKG_SENSOR);
+	regmap_update_bits(d->mmahb, MM_GEN_CKG, CKG_SENSOR, CKG_SENSOR);
 	return 0;
 }
 
 static void dcam_mclk_disable(struct clk_hw *hw)
 {
-	dcam_rmw(to_dcam_mclk(hw)->mmahb + MM_GEN_CKG, CKG_SENSOR, 0);
+	regmap_update_bits(to_dcam_mclk(hw)->mmahb, MM_GEN_CKG, CKG_SENSOR, 0);
 }
 
 static unsigned long dcam_mclk_recalc_rate(struct clk_hw *hw,
@@ -381,9 +384,9 @@ static int dcam_csi_start(struct dcam *d, struct dcam_sensor *s, s64 link_freq)
 		return -EINVAL;
 	}
 
-	dcam_rmw(d->mmahb + MM_AHB_RST, 0, RST_CSI);
+	regmap_update_bits(d->mmahb, MM_AHB_RST, RST_CSI, RST_CSI);
 	udelay(1);
-	dcam_rmw(d->mmahb + MM_AHB_RST, RST_CSI, 0);
+	regmap_update_bits(d->mmahb, MM_AHB_RST, RST_CSI, 0);
 	version = readl(d->csi + CSI_VERSION);
 	if (version != CSI_VERSION_103) {
 		dev_err(d->dev, "unexpected CSI-2 host version %#x\n", version);
@@ -392,9 +395,9 @@ static int dcam_csi_start(struct dcam *d, struct dcam_sensor *s, s64 link_freq)
 
 	if (s->port == DCAM_PORT_PHY_A) {
 		dcam_rmw(d->aon + AON_PWR_CTRL, PWR_CSI0_PHY_PD, 0);
-		dcam_rmw(d->mmahb + MM_CSI2_CTRL, CSI2_PHY_SEL, CSI2_PHY_A);
+		regmap_update_bits(d->mmahb, MM_CSI2_CTRL, CSI2_PHY_SEL, CSI2_PHY_A);
 	} else {
-		dcam_rmw(d->mmahb + MM_CSI2_CTRL, CSI2_PHY_SEL, CSI2_PHY_C);
+		regmap_update_bits(d->mmahb, MM_CSI2_CTRL, CSI2_PHY_SEL, CSI2_PHY_C);
 	}
 
 	writel(0, d->csi + CSI_PHY_SHUTDOWNZ);
@@ -534,9 +537,9 @@ static void dcam_hw_start(struct dcam *d)
 	u32 v;
 
 	readl_poll_timeout(d->base + AHBM_STS, v, !(v & AHBM_BUSY), 10, 10000);
-	dcam_rmw(d->mmahb + MM_AHB_RST, 0, RST_DCAM | RST_CCIR);
+	regmap_update_bits(d->mmahb, MM_AHB_RST, RST_DCAM | RST_CCIR, RST_DCAM | RST_CCIR);
 	udelay(1);
-	dcam_rmw(d->mmahb + MM_AHB_RST, RST_DCAM | RST_CCIR, 0);
+	regmap_update_bits(d->mmahb, MM_AHB_RST, RST_DCAM | RST_CCIR, 0);
 	writel(INT_ALL, d->base + INT_CLR);
 
 	/* the path's source is the capture block (0), not the ISP */
@@ -604,9 +607,9 @@ static void dcam_hw_stop(struct dcam *d)
 	dcam_rmw(d->base + DCAM_CONTROL, 0, p->force_copy);
 	readl_poll_timeout(d->base + AHBM_STS, v, !(v & p->ahbm_busy),
 			   10, 10000);
-	dcam_rmw(d->mmahb + MM_AHB_RST, 0, p->rst);
+	regmap_update_bits(d->mmahb, MM_AHB_RST, p->rst, p->rst);
 	udelay(1);
-	dcam_rmw(d->mmahb + MM_AHB_RST, p->rst, 0);
+	regmap_update_bits(d->mmahb, MM_AHB_RST, p->rst, 0);
 	writel(INT_ALL, d->base + INT_CLR);
 	disable_irq(d->irq);
 }
@@ -1172,10 +1175,12 @@ static int dcam_probe(struct platform_device *pdev)
 	d->csi = devm_platform_ioremap_resource_byname(pdev, "csi");
 	if (IS_ERR(d->csi))
 		return PTR_ERR(d->csi);
-	d->mmahb = dcam_map(pdev, "mm-ahb");
+	d->mmahb = syscon_regmap_lookup_by_phandle(dev->of_node, "sprd,mm-ahb");
+	if (IS_ERR(d->mmahb))
+		return dev_err_probe(dev, PTR_ERR(d->mmahb), "MM AHB syscon\n");
 	d->mmclk = dcam_map(pdev, "mm-clk");
 	d->aon = dcam_map(pdev, "aon-apb");
-	if (IS_ERR(d->mmahb) || IS_ERR(d->mmclk) || IS_ERR(d->aon))
+	if (IS_ERR(d->mmclk) || IS_ERR(d->aon))
 		return dev_err_probe(dev, -EINVAL, "missing register regions\n");
 
 	d->irq = platform_get_irq(pdev, 0);
