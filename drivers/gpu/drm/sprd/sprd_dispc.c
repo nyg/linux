@@ -161,6 +161,12 @@ module_param(panel_power_off, bool, 0644);
 MODULE_PARM_DESC(panel_power_off,
 		 "Stop DISPC and power the panel off while the CRTC is off (default: on)");
 
+/* Policy is captured per object; existing mappings retain their attributes. */
+static bool cached_buffers = true;
+module_param(cached_buffers, bool, 0644);
+MODULE_PARM_DESC(cached_buffers,
+		 "Use cached CPU mappings for newly allocated display buffers");
+
 #define FLIP_TIMEOUT_MS		100
 
 static const unsigned long sprd_dispc_dpi_parents[] = {
@@ -687,7 +693,7 @@ sprd_dispc_gem_create_object(struct drm_device *drm, size_t size)
 	obj = kzalloc(sizeof(*obj), GFP_KERNEL);
 	if (!obj)
 		return ERR_PTR(-ENOMEM);
-	obj->map_noncoherent = true;
+	obj->map_noncoherent = READ_ONCE(cached_buffers);
 	return &obj->base;
 }
 
