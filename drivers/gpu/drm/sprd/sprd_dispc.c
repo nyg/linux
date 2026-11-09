@@ -86,6 +86,7 @@
 #define  IMG_CTRL_RGB8888	0x31
 #define  OSD_CTRL_PIXEL_ALPHA	(0x31 | (2 << 16))
 #define DISPC_OSD_ALPHA		0x54
+#define DISPC_Y2R_CTRL		0x60
 #define DISPC_OSD_CTRL		0x40
 #define  OSD_CTRL_RGB8888	0x35		/* enable, block alpha, format 3 */
 #define  OSD_CTRL_RB_SWITCH	BIT(15)
@@ -233,6 +234,8 @@ static void sprd_dispc_request_update(struct sprd_dispc *d)
 	reinit_completion(&d->update_done);
 	writel(INT_UPDATE_DONE, d->base + DISPC_INT_CLR);
 	writel(0, d->base + DISPC_BG_COLOR);
+	/* The bootloader leaves Y2R enabled; RGB IMG must bypass it. */
+	writel(0, d->base + DISPC_Y2R_CTRL);
 	writel(d->img.addr, d->base + DISPC_IMG_Y_BASE_ADDR);
 	writel(d->img.pitch, d->base + DISPC_IMG_PITCH);
 	writel(d->img.size, d->base + DISPC_IMG_SIZE_XY);
@@ -572,6 +575,9 @@ static void sprd_dispc_crtc_atomic_enable(struct drm_crtc *crtc,
 	struct sprd_dispc *d = to_sprd_dispc(crtc->dev);
 	bool powered_up = d->panel_off;
 
+	/* Black scanout is not a DRM plane state. Rebuild only enabled layers. */
+	d->osd.ctrl = 0;
+	d->img.ctrl = 0;
 	if (powered_up)
 		sprd_dispc_panel_on(d);
 	drm_crtc_vblank_on(crtc);
