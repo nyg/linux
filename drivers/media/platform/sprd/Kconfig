@@ -24,6 +24,7 @@ config VIDEO_SC7730_DCAM
 config VIDEO_SC7730_VSP
 	bool "Spreadtrum SC7730 privileged VSP bridge"
 	depends on ARCH_SPRD && OF && PM
+	select DMA_SHARED_BUFFER
 	select MFD_SYSCON
 	help
 	  Register mapping, coherent buffers, clocks and interrupt waiting

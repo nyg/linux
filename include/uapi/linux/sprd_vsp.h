@@ -21,7 +21,7 @@
 
 /* Local bring-up extension: coherent CMA buffers, owned by this open file.
  * mmap at mmap_offset; buffers live until the file and its VMAs are gone.
- * No arbitrary physical addresses or foreign DMA buffers can be imported.
+ * No arbitrary physical addresses can be supplied by userspace.
  */
 struct sprd_vsp_buffer {
 	__u32 size;
@@ -30,5 +30,18 @@ struct sprd_vsp_buffer {
 	__u32 reserved;
 };
 #define VSP_ALLOC_BUFFER _IOWR('m', 32, struct sprd_vsp_buffer)
+
+/* Import a DMA-BUF owned by the caller. Reject noncontiguous DMA mappings.
+ * The import remains pinned until this file (and all of its VMAs) closes.
+ */
+struct sprd_vsp_import {
+	__s32 fd;
+	__u32 dma_addr;
+	__u32 size;
+	__u32 buffer_id;
+};
+#define VSP_IMPORT_BUFFER _IOWR('m', 33, struct sprd_vsp_import)
+/* Release an import only after the decoder has dropped every DPB reference. */
+#define VSP_RELEASE_IMPORT _IOW('m', 34, __u32)
 
 #endif
