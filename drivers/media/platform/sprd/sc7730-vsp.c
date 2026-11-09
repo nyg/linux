@@ -393,6 +393,33 @@ static long vsp_release_import(struct vsp_file *fh, void __user *arg)
 	return -ENOENT;
 }
 
+static long vsp_sync_import(struct vsp_file *fh, void __user *arg)
+{
+	struct sprd_vsp_sync request;
+	unsigned int i;
+
+	if (copy_from_user(&request, arg, sizeof(request)))
+		return -EFAULT;
+	if (!request.buffer_id || request.cpu > 1)
+		return -EINVAL;
+	if (fh->vsp->owner)
+		return -EBUSY;
+	for (i = 0; i < fh->nbufs; i++) {
+		struct vsp_buffer *b = &fh->bufs[i];
+
+		if (!b->dmabuf || b->id != request.buffer_id)
+			continue;
+		if (request.cpu)
+			dma_sync_sgtable_for_cpu(fh->vsp->dev, b->sgt,
+					 DMA_BIDIRECTIONAL);
+		else
+			dma_sync_sgtable_for_device(fh->vsp->dev, b->sgt,
+					    DMA_BIDIRECTIONAL);
+		return 0;
+	}
+	return -ENOENT;
+}
+
 static long vsp_ioctl_locked(struct vsp_file *fh, unsigned int cmd,
 			     void __user *arg)
 {
@@ -403,7 +430,7 @@ static long vsp_ioctl_locked(struct vsp_file *fh, unsigned int cmd,
 
 	if (v->owner && v->owner != fh &&
 	    cmd != VSP_ALLOC_BUFFER && cmd != VSP_IMPORT_BUFFER &&
-	    cmd != VSP_RELEASE_IMPORT &&
+	    cmd != VSP_RELEASE_IMPORT && cmd != VSP_SYNC_IMPORT &&
 	    cmd != VSP_HW_INFO &&
 	    cmd != VSP_CAPABILITY && cmd != VSP_GET_FREQ)
 		return -EPERM;
@@ -438,6 +465,8 @@ static long vsp_ioctl_locked(struct vsp_file *fh, unsigned int cmd,
 		return vsp_import(fh, arg);
 	case VSP_RELEASE_IMPORT:
 		return vsp_release_import(fh, arg);
+	case VSP_SYNC_IMPORT:
+		return vsp_sync_import(fh, arg);
 	}
 	if (v->owner != fh)
 		return -EPERM;

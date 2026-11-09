@@ -29,6 +29,7 @@ struct sprd_vsp_buffer {
 	__u32 mmap_offset;
 	__u32 reserved;
 };
+
 #define VSP_ALLOC_BUFFER _IOWR('m', 32, struct sprd_vsp_buffer)
 
 /* Import a DMA-BUF owned by the caller. Reject noncontiguous DMA mappings.
@@ -40,8 +41,20 @@ struct sprd_vsp_import {
 	__u32 size;
 	__u32 buffer_id;
 };
+
 #define VSP_IMPORT_BUFFER _IOWR('m', 33, struct sprd_vsp_import)
 /* Release an import only after the decoder has dropped every DPB reference. */
 #define VSP_RELEASE_IMPORT _IOW('m', 34, __u32)
+
+/* Persistent imports on non-coherent ARM need explicit CPU/device handoff.
+ * Call only while the engine is idle. cpu=1 invalidates device-written data;
+ * cpu=0 transfers CPU-written data to the device. No address is user supplied.
+ */
+struct sprd_vsp_sync {
+	__u32 buffer_id;
+	__u32 cpu;
+};
+
+#define VSP_SYNC_IMPORT _IOW('m', 35, struct sprd_vsp_sync)
 
 #endif
