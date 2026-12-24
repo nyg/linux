@@ -26,6 +26,16 @@ properties:
   interrupts:
     maxItems: 1
 
+  sprd,epoch-year:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1970
+    maximum: 2100
+    default: 1970
+    description:
+      Year on whose 1 January the day counter is zero. The counter itself has
+      no epoch, the vendor kernels choose one per device. Unlike start-year,
+      this moves every date the counter can hold.
+
 required:
   - compatible
   - reg
