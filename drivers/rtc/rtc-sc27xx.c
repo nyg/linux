@@ -105,6 +105,7 @@ struct sprd_rtc {
 	struct rtc_device	*rtc;
 	struct regmap		*regmap;
 	struct device		*dev;
+	time64_t		epoch;
 	u32			base;
 	int			irq;
 	bool			valid;
@@ -217,7 +218,8 @@ static int sprd_rtc_get_secs(struct sprd_rtc *rtc, enum sprd_rtc_reg_types type,
 		return ret;
 
 	day = val & SPRD_RTC_DAY_MASK;
-	*secs = (((time64_t)(day * 24) + hour) * 60 + min) * 60 + sec;
+	*secs = (((time64_t)(day * 24) + hour) * 60 + min) * 60 + sec +
+		rtc->epoch;
 	return 0;
 }
 
@@ -229,7 +231,7 @@ static int sprd_rtc_set_secs(struct sprd_rtc *rtc, enum sprd_rtc_reg_types type,
 	int ret, rem;
 
 	/* convert seconds to RTC time format */
-	day = div_s64_rem(secs, 86400, &rem);
+	day = div_s64_rem(secs - rtc->epoch, 86400, &rem);
 	hour = rem / 3600;
 	rem -= hour * 3600;
 	min = rem / 60;
@@ -564,6 +566,7 @@ static int sprd_rtc_probe(struct platform_device *pdev)
 {
 	struct device_node *node = pdev->dev.of_node;
 	struct sprd_rtc *rtc;
+	u32 epoch_year;
 	int ret;
 
 	rtc = devm_kzalloc_obj(&pdev->dev, *rtc);
@@ -579,6 +582,9 @@ static int sprd_rtc_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "failed to get RTC base address\n");
 		return ret;
 	}
+
+	if (!of_property_read_u32(node, "sprd,epoch-year", &epoch_year))
+		rtc->epoch = mktime64(epoch_year, 1, 1, 0, 0, 0);
 
 	rtc->irq = platform_get_irq(pdev, 0);
 	if (rtc->irq < 0)
@@ -628,8 +634,8 @@ static int sprd_rtc_probe(struct platform_device *pdev)
 	}
 
 	rtc->rtc->ops = &sprd_rtc_ops;
-	rtc->rtc->range_min = 0;
-	rtc->rtc->range_max = 5662310399LL;
+	rtc->rtc->range_min = rtc->epoch;
+	rtc->rtc->range_max = rtc->epoch + 5662310399LL;
 	ret = devm_rtc_register_device(rtc->rtc);
 	if (ret) {
 		device_init_wakeup(&pdev->dev, false);
