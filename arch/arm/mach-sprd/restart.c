@@ -14,7 +14,10 @@
  *
  * The vendor header puts the magic at 0x50003000, which holds code on
  * this board. Disassembling SBOOT (loaded at 0x9f600000) shows sboot
- * reading the magic at 0xf80 and INFORM3 at 0xf90 in IRAM0 instead.
+ * reading the magic at 0xf80 and INFORM3 at 0xf90 in IRAM0 instead. A
+ * board whose sboot has the same block elsewhere names it in a
+ * "samsung,sc7730-inform" node. sboot stores the boot mode in PARAM and
+ * keeps starting recovery until a restart asks for another mode.
  * The IRAM is only touched when restarting, never at boot.
  *
  * Power off: without a handler the ARM core code falls back to
@@ -28,6 +31,7 @@
 #include <linux/io.h>
 #include <linux/notifier.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/printk.h>
 #include <linux/reboot.h>
 #include <linux/string.h>
@@ -155,9 +159,13 @@ static struct notifier_block sprd_restart_nb = {
 
 static int __init sprd_restart_init(void)
 {
+	struct device_node *np;
+
 	if (!of_machine_is_compatible("sprd,sc7730"))
 		return 0;
-	sec_debug = ioremap(SEC_DEBUG_PHYS, 0x20);
+	np = of_find_compatible_node(NULL, NULL, "samsung,sc7730-inform");
+	sec_debug = np ? of_iomap(np, 0) : ioremap(SEC_DEBUG_PHYS, 0x20);
+	of_node_put(np);
 	register_platform_power_off(sprd_power_off);
 	return register_restart_handler(&sprd_restart_nb);
 }
