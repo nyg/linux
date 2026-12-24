@@ -252,14 +252,15 @@
 
 	/*
 	 * K2HH, Samsung's name for the LIS2HH12. The vendor axis map (x, y,
-	 * -z) turned by 180 degrees, as on the gtelwifi.
+	 * -z), not turned by 180 degrees as on the gtelwifi: this panel is
+	 * mounted upside down.
 	 */
 	accelerometer@1d {
 		compatible = "st,lis2hh12";
 		reg = <0x1d>;
 		vdd-supply = <&sensor_vdd>;
-		mount-matrix = "-1", "0", "0",
-			       "0", "-1", "0",
+		mount-matrix = "1", "0", "0",
+			       "0", "1", "0",
 			       "0", "0", "-1";
 	};
 };
@@ -284,6 +285,7 @@
 	backlight = <&backlight>;
 	width-mm = <94>;
 	height-mm = <150>;
+	rotation = <180>;
 	status = "okay";
 };
 
