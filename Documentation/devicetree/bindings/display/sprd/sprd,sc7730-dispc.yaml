@@ -70,6 +70,11 @@ properties:
   height-mm:
     description: Height of the active area of the attached panel in mm.
 
+  rotation:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Mounting of the attached panel, in degrees counter clockwise.
+    enum: [0, 90, 180, 270]
+
 required:
   - compatible
   - reg
