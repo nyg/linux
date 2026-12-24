@@ -29,7 +29,11 @@
  * vendor Mali glue does by preparing all its source clocks. Measured with
  * a GLES 2 fill-rate test (tools/lab/gpubench.c): 21.5 / 25.6 / 28.5 fps,
  * 512 MHz stable over 3 minutes at the fixed vddcore of the SPL (05.11.).
- * If the PLL does not come up, the GPU stays at 384 MHz. A new value
+ * If the PLL does not come up, the GPU stays at 384 MHz. Each source has
+ * its own gate towards the GPU in the PMU (vendor scx30g3-clocks.dtsi,
+ * clk_*_gpu_gate). The SM-T280's bootloader only opens the one of the
+ * reset source, and the bus hangs on a GPU access without a clock, so the
+ * gate is opened before the mux is switched. A new value
  * takes effect at the next power-up of the domain. A clock driver would
  * read the mux while the domain is off.
  *
@@ -65,6 +69,9 @@
 #define WPLL_REL_CFG		0xa0
 #define CPLL_REL_CFG		0xa4
 #define PLL_AP_SEL		BIT(0)
+#define GPU_CLK_GATE		0x11c
+#define GPU_CLK_GATE_256M	BIT(3)
+#define GPU_CLK_GATE_384M	BIT(5)
 
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "sc7730."
@@ -79,9 +86,10 @@ static const struct sc7730_gpu_src {
 	u32 sel;
 	u32 rel_cfg;
 	u32 pd_bit;		/* in ANALOG_STATUS, 1 = powered down */
+	u32 gate;		/* in GPU_CLK_GATE, 1 = running */
 } sc7730_gpu_srcs[] = {
-	{ 460800, 6, WPLL_REL_CFG, BIT(15) },
-	{ 512000, 4, CPLL_REL_CFG, BIT(17) },
+	{ 460800, 6, WPLL_REL_CFG, BIT(15), BIT(4) },
+	{ 512000, 4, CPLL_REL_CFG, BIT(17), BIT(1) },
 };
 
 enum { SC7730_PD_GPU, SC7730_PD_MM, SC7730_NR_PDS };
@@ -148,6 +156,7 @@ static u32 sc7730_gpu_clk_sel(struct sc7730_pds *pds)
 		return GPU_CLK_SEL_384M;
 	}
 	pds->gpu_src = src;
+	sc7730_pd_rmw(pds->pmu + GPU_CLK_GATE, 0, src->gate);
 	return src->sel;
 }
 
@@ -171,6 +180,9 @@ static int sc7730_pd_power_on(struct generic_pm_domain *genpd)
 		return ret;
 	}
 	udelay(100);
+	if (d == &sc7730_pd_data[SC7730_PD_GPU])
+		sc7730_pd_rmw(pds->pmu + GPU_CLK_GATE, 0,
+			      GPU_CLK_GATE_256M | GPU_CLK_GATE_384M);
 	sc7730_pd_rmw(pds->aon + AON_APB_EB0, 0, d->eb);
 
 	if (d == &sc7730_pd_data[SC7730_PD_GPU] && pds->gpu_apb)
