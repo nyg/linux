@@ -571,6 +571,15 @@ config BACKLIGHT_LED
 	  If you have a LCD backlight adjustable by LED class driver, say Y
 	  to enable this driver.
 
+config BACKLIGHT_SC8830_DSI
+	tristate "Samsung Galaxy Tab A 7.0 (SM-T280) panel backlight"
+	depends on ARCH_SPRD || COMPILE_TEST
+	depends on OF && HAS_IOMEM
+	help
+	  Brightness of the S6D7AA0X11 panel in the SM-T280, set with DCS
+	  commands through the SC7730's DSI host, which the bootloader
+	  leaves running.
+
 endif # BACKLIGHT_CLASS_DEVICE
 
 endmenu
