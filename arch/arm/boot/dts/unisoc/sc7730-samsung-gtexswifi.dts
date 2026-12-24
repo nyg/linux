@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Samsung Galaxy Tab A 7.0 (2016) Wi-Fi (SM-T280, "gtexswifi")
+ *
+ * Panel: S6D7AA0X11 (BOE), 800x1280 MIPI DSI video mode. Touch: Melfas
+ * MIP4 on I2C. Charger: SM5701. Data from the vendor 3.10 device tree
+ * (sprd-scx35_gtexswifi_rev05.dts).
+ */
+
+/dts-v1/;
+
+#include "sc7730.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+	model = "Samsung Galaxy Tab A 7.0 (SM-T280)";
+	compatible = "samsung,gtexswifi", "sprd,sc7730";
+	chassis-type = "tablet";
+
+	/* SBOOT picks the DTB out of dt.img by this id and the board revision */
+	sprd,sc-id = <8830 5 0x20000>;
+
+	aliases {
+		mmc0 = &emmc;
+		mmc1 = &sdio1;
+		mmc2 = &sdio0;
+		serial0 = &uart0;
+	};
+
+	chosen {
+		/* The bootloader rewrites this, the kernel appends its own */
+		bootargs = "";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x60000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* Samsung sec_debug and sec_log buffers */
+		sec-log@86a00000 {
+			reg = <0x86a00000 0x200000>;
+			no-map;
+		};
+
+		smem@87800000 {
+			reg = <0x87800000 0x400000>;
+			no-map;
+		};
+
+		cp-modem@88000000 {
+			reg = <0x88000000 0x1d00000>;
+			no-map;
+		};
+
+		/* vendor kernel framebuffer, the first buffer is SBOOT's */
+		framebuffer@9ea48000 {
+			reg = <0x9ea48000 0xbb8000>;
+			no-map;
+		};
+
+		/*
+		 * Kernel log that survives a warm reboot. Not at 0x9f600000: SBOOT
+		 * runs from there and overwrites it on every start.
+		 */
+		ramoops@dc300000 {
+			compatible = "ramoops";
+			reg = <0xdc300000 0x100000>;
+			record-size = <0x20000>;
+			console-size = <0x80000>;
+			no-map;
+		};
+
+		/* scan-out and GPU buffers: DISPC has no IOMMU */
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x8000000>;
+			alloc-ranges = <0x90000000 0xe000000>;
+			linux,cma-default;
+		};
+	};
+
+	/* Scan-out buffer left running by the bootloader */
+	framebuffer@9ea48000 {
+		compatible = "simple-framebuffer";
+		reg = <0x9ea48000 (800 * 1280 * 4)>;
+		width = <800>;
+		height = <1280>;
+		stride = <(800 * 4)>;
+		format = "x8r8g8b8";
+		backlight = <&backlight>;
+	};
+
+	/* The panel dims itself, on DCS commands through the DSI host */
+	backlight: backlight@21800000 {
+		compatible = "sprd,sc8830-dsi-backlight";
+		reg = <0x21800000 0x1000>;
+	};
+
+	/* touch controller supply, 3.0 V as the vendor driver sets it */
+	vddsim2: regulator-vddsim2 {
+		compatible = "sprd,sc2723-ldo";
+		regulator-name = "vddsim2";
+		sprd,pd-reg = <0x814 3>;
+		sprd,vsel-reg = <0x82c 0xff00>;
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+	};
+
+	/* microSD VDD and the SD0 pads (3 V mode only) */
+	vddsdcore: regulator-vddsdcore {
+		compatible = "sprd,sc2723-ldo";
+		regulator-name = "vddsdcore";
+		sprd,pd-reg = <0x814 10>;
+		sprd,vsel-reg = <0x830 0xff00>;
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+	};
+
+	vddsdio: regulator-vddsdio {
+		compatible = "sprd,sc2723-ldo";
+		regulator-name = "vddsdio";
+		sprd,pd-reg = <0x814 0>;
+		sprd,vsel-reg = <0x828 0xff>;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+	};
+
+	/* accelerometer and grip sensor */
+	sensor_vdd: regulator-sensor {
+		compatible = "regulator-fixed";
+		regulator-name = "sensor_vdd";
+		gpio = <&gpio 239 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <20000>;
+		vin-supply = <&vddsdio>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		key-power {
+			label = "Power";
+			gpios = <&pmic_eic 2 GPIO_ACTIVE_HIGH>;
+			linux,code = <KEY_POWER>;
+			debounce-interval = <50>;
+			wakeup-source;
+		};
+
+		key-volume-down {
+			label = "Volume Down";
+			gpios = <&pmic_eic 10 GPIO_ACTIVE_HIGH>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <50>;
+		};
+	};
+
+	i2c-charger {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpio 159 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio 160 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <10>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		charger: charger@49 {
+			compatible = "siliconmitus,sm5701-charger";
+			reg = <0x49>;
+			chgen-gpios = <&gpio 215 GPIO_ACTIVE_LOW>;
+			extcon = <&muic>;
+		};
+	};
+
+	i2c-muic {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpio 82 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio 81 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <10>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		muic: extcon@14 {
+			compatible = "siliconmitus,sm5504-muic";
+			reg = <0x14>;
+			interrupt-parent = <&gpio>;
+			interrupts = <149 IRQ_TYPE_EDGE_FALLING>;
+		};
+	};
+
+	fuel-gauge {
+		compatible = "sprd,sc2723-fgu-polled";
+		monitored-battery = <&battery>;
+		power-supplies = <&charger>;
+		sprd,calib-resistance-micro-ohms = <19900>;
+		io-channels = <&pmic_adc 1>;
+		io-channel-names = "bat-temp";
+		sprd,bat-temp-table = <468 800>, <633 700>, <853 600>,
+			<989 550>, <1142 500>, <1315 450>, <1506 400>,
+			<1559 350>, <1801 300>, <2028 250>, <2382 200>,
+			<2642 150>, <2870 100>, <3085 50>, <3282 0>,
+			<3458 (-50)>, <3610 (-100)>, <3844 (-200)>;
+		/*
+		 * The vendor charges from -5 to 55 C, but below 10 and above
+		 * 45 C only at a lower current and voltage, which the charger
+		 * driver does not do: stop there instead.
+		 */
+		sprd,charge-stop-celsius = <10 45>;
+		sprd,charge-resume-celsius = <15 40>;
+	};
+
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion";
+		charge-full-design-microamp-hours = <3950000>;
+		constant-charge-voltage-max-microvolt = <4340000>;
+		constant-charge-current-max-microamp = <1550000>;
+		charge-term-current-microamp = <150000>;
+		factory-internal-resistance-micro-ohms = <250000>;
+		voltage-min-design-microvolt = <3400000>;
+		ocv-capacity-celsius = <25>;
+		ocv-capacity-table-0 = <4287000 100>, <4247000 95>, <4191000 90>,
+			<4137000 85>, <4087000 80>, <4040000 75>, <3995000 70>,
+			<3954000 65>, <3907000 60>, <3869000 55>, <3840000 50>,
+			<3818000 45>, <3800000 40>, <3785000 35>, <3772000 30>,
+			<3758000 25>, <3741000 20>, <3719000 15>, <3689000 10>,
+			<3666000 5>, <3400000 0>;
+	};
+};
+
+&i2c1 {
+	sprd,pull-up;
+	status = "okay";
+
+	touchscreen@48 {
+		compatible = "melfas,mip4_ts";
+		reg = <0x48>;
+		interrupts-extended = <&gpio 238 IRQ_TYPE_EDGE_FALLING>;
+		vdd-supply = <&vddsim2>;
+	};
+};
+
+&i2c2 {
+	status = "okay";
+
+	/*
+	 * K2HH, Samsung's name for the LIS2HH12. The vendor axis map (x, y,
+	 * -z) turned by 180 degrees, as on the gtelwifi.
+	 */
+	accelerometer@1d {
+		compatible = "st,lis2hh12";
+		reg = <0x1d>;
+		vdd-supply = <&sensor_vdd>;
+		mount-matrix = "-1", "0", "0",
+			       "0", "-1", "0",
+			       "0", "0", "-1";
+	};
+};
+
+/* The vendor scans two contacts for Volume Up */
+&keypad {
+	keypad,num-rows = <1>;
+	keypad,num-columns = <3>;
+	linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEUP)
+			MATRIX_KEY(0, 1, KEY_VOLUMEUP)
+			MATRIX_KEY(0, 2, KEY_HOMEPAGE)>;
+	wakeup-source;
+	status = "okay";
+};
+
+/*
+ * Takes over the pipeline the bootloader leaves running. Without
+ * panel-power-gpios the panel stays powered when the screen is off: its
+ * supplies are PMIC LDOs (vddsim1, vddsim0), which the driver can't switch.
+ */
+&dispc {
+	backlight = <&backlight>;
+	width-mm = <94>;
+	height-mm = <150>;
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&usb {
+	sprd,phy-tune = <0x4407ae33>;
+	status = "okay";
+};
+
+&emmc {
+	bus-width = <8>;
+	non-removable;
+	no-sd;
+	no-sdio;
+	no-1-8-v;
+	cap-mmc-highspeed;
+	max-frequency = <52000000>;
+	sprd,write-delay = <0x0a>;
+	sprd,read-pos-delay = <0x02>;
+	sprd,read-neg-delay = <0x02>;
+	status = "okay";
+};
+
+&sdio0 {
+	bus-width = <4>;
+	cd-gpios = <&gpio 71 GPIO_ACTIVE_LOW>;
+	cd-debounce-delay-ms = <200>;
+	disable-wp;
+	cap-sd-highspeed;
+	max-frequency = <50000000>;
+	no-1-8-v;
+	sdhci-caps-mask = <0x0 0x05000000>;
+	vmmc-supply = <&vddsdcore>;
+	status = "okay";
+};
