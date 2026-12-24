@@ -165,6 +165,33 @@
 		vin-supply = <&vddsdio>;
 	};
 
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "gtexswifi";
+		simple-audio-card,widgets = "Speaker", "Speaker",
+					    "Headphone", "Headphones",
+					    "Microphone", "Internal Mic";
+		simple-audio-card,routing = "Speaker", "SPK",
+					    "Headphones", "HPOL",
+					    "Headphones", "HPOR",
+					    "MIC", "Internal Mic";
+		simple-audio-card,pin-switches = "Speaker", "Headphones";
+		/* the PMIC's own headset detector */
+		simple-audio-card,hp-det-gpios = <&pmic_eic 8 GPIO_ACTIVE_HIGH>;
+
+		simple-audio-card,cpu {
+			sound-dai = <&vbc>;
+		};
+
+		simple-audio-card,plat {
+			sound-dai = <&audio_pcm>;
+		};
+
+		simple-audio-card,codec {
+			sound-dai = <&sc2723_codec>;
+		};
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -313,6 +340,23 @@
 };
 
 &gpu {
+	status = "okay";
+};
+
+&ap_dma {
+	status = "okay";
+};
+
+&vbc {
+	status = "okay";
+};
+
+&audio_pcm {
+	status = "okay";
+};
+
+&sc2723_codec {
+	sprd,internal-headset-detect;
 	status = "okay";
 };
 
