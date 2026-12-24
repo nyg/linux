@@ -244,6 +244,8 @@
 		reg = <0x48>;
 		interrupts-extended = <&gpio 238 IRQ_TYPE_EDGE_FALLING>;
 		vdd-supply = <&vddsim2>;
+		touchscreen-inverted-x;
+		touchscreen-inverted-y;
 	};
 };
 
