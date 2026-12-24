@@ -28,6 +28,7 @@
 #define I2C_CTL_INT		BIT(0)
 #define I2C_CTL_IE		BIT(3)
 #define I2C_CTL_EN		BIT(4)
+#define I2C_CTL_PULLUP		BIT(10)
 #define I2C_CMD			0x04
 #define I2C_CMD_INT_ACK		BIT(0)
 #define I2C_CMD_TX_ACK		BIT(1)	/* send NACK after this read */
@@ -200,6 +201,10 @@ static int sc8830_i2c_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -EINVAL, "bad clock rates\n");
 
 	sc8830_i2c_ap_apb_init(pdev);
+	/* boards without resistors on the bus (vendor: "pull_up_mode") */
+	if (of_property_read_bool(dev->of_node, "sprd,pull-up"))
+		writel(readl(i2c->base + I2C_CTL) | I2C_CTL_PULLUP,
+		       i2c->base + I2C_CTL);
 	sc8830_i2c_hw_init(i2c);
 
 	i2c->adap.owner = THIS_MODULE;
