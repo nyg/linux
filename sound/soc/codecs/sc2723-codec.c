@@ -16,7 +16,8 @@
  * through the class-G charge-pump amplifier, with the vendor's sequence and
  * HAL gains). Input: the main microphone into both ADCs. The headset
  * microphone, the auxiliary microphone and the analog loops are not wired
- * up; jack detection is a GPIO of the SoC (machine driver).
+ * up; jack detection is a GPIO of the SoC or, on boards that use the
+ * PMIC's own headset detector, its EIC line 8 (machine driver).
  */
 
 #include <linux/bitfield.h>
@@ -25,6 +26,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 
 #include <sound/soc.h>
@@ -34,9 +36,12 @@
 /* SC2723 global registers */
 #define GLB_ARM_MODULE_EN	0x800
 #define  GLB_ANA_AUD_EN		BIT(4)
+#define  GLB_ANA_HDT_EN		BIT(5)
 #define GLB_ARM_CLK_EN		0x804
 #define  GLB_CLK_AUDIF_EN	BIT(0)
 #define  GLB_CLK_AUD_6P5M_EN	BIT(1)
+#define  GLB_CLK_AUD_HBD_EN	BIT(3)
+#define  GLB_CLK_AUD_HID_EN	BIT(4)
 #define GLB_RTC_CLK_EN		0x808
 #define  GLB_RTC_AUD_EN		BIT(4)
 #define GLB_ARM_RST		0x80c
@@ -58,6 +63,7 @@
 #define  PMU0_LDOCG_EN		BIT(10)		/* class-G LDO */
 #define  PMU0_VB_EN		BIT(9)
 #define  PMU0_VBO_EN		BIT(8)
+#define  PMU0_GND_PLGPD_EN	BIT(4)		/* ground switch of the jack */
 #define ANA_PMU1		0x604
 #define  PMU1_BIAS		GENMASK(15, 10)	/* BG, BG_IBIAS, VCM, VCM_BUF, SEL_VCMI, VCMI_FAST */
 #define  PMU1_MICBIAS_EN	9
@@ -120,7 +126,13 @@
 #define ANA_CDC14		0x654	/* class-G gains, R */
 #define  CDC13_CG_G1		GENMASK(15, 10)
 #define  CDC13_CG_G2		GENMASK(9, 7)
+#define ANA_HDT0		0x668		/* headset detector */
+#define  HDT0_HEAD_INS_PD	BIT(10)
+#define  HDT0_HEAD_INS_VREF	GENMASK(9, 8)
+#define  HDT0_HEADDETECT_PD	BIT(7)
+#define  HDT0_HEAD_SDET		GENMASK(6, 5)
 #define ANA_HDT1		0x66c
+#define  HDT1_GND_DET_PU_PD	BIT(15)
 #define  HDT1_HEAD_L_INT_PU_PD	BIT(14)
 #define ANA_DIG_CFG0		0x68c
 #define  DIG_DACL_EN		BIT(9)
@@ -518,6 +530,31 @@ module_param(keep_on_suspend, bool, 0444);
 MODULE_PARM_DESC(keep_on_suspend,
 		 "keep playback paths and amplifiers powered through system suspend (no pop on resume)");
 
+/*
+ * The jack's insert switch goes to the PMIC's comparator, which reports on
+ * EIC line 8, and its ground contact through a switch in the PMIC, which has
+ * to be closed for the headphones. Settings from the vendor's
+ * headset_sprd_sc2723.c. The audio reset clears them.
+ */
+static void sc2723_headset_detect_init(struct snd_soc_component *c)
+{
+	snd_soc_component_update_bits(c, GLB_ARM_MODULE_EN, GLB_ANA_HDT_EN,
+				      GLB_ANA_HDT_EN);
+	snd_soc_component_update_bits(c, GLB_ARM_CLK_EN,
+				      GLB_CLK_AUD_HID_EN | GLB_CLK_AUD_HBD_EN,
+				      GLB_CLK_AUD_HID_EN | GLB_CLK_AUD_HBD_EN);
+	snd_soc_component_update_bits(c, ANA_HDT1,
+				      HDT1_GND_DET_PU_PD | HDT1_HEAD_L_INT_PU_PD,
+				      HDT1_HEAD_L_INT_PU_PD);
+	snd_soc_component_update_bits(c, ANA_PMU0, PMU0_GND_PLGPD_EN,
+				      PMU0_GND_PLGPD_EN);
+	snd_soc_component_update_bits(c, ANA_HDT0,
+				      HDT0_HEAD_INS_PD | HDT0_HEADDETECT_PD |
+				      HDT0_HEAD_SDET | HDT0_HEAD_INS_VREF,
+				      FIELD_PREP(HDT0_HEAD_SDET, 1) |
+				      FIELD_PREP(HDT0_HEAD_INS_VREF, 3));
+}
+
 static int sc2723_codec_component_probe(struct snd_soc_component *c)
 {
 	struct sc2723_codec *codec = snd_soc_component_get_drvdata(c);
@@ -541,6 +578,8 @@ static int sc2723_codec_component_probe(struct snd_soc_component *c)
 				      GLB_RTC_AUD_EN);
 	snd_soc_component_update_bits(c, GLB_XTL_WAIT_CTRL, GLB_XTL_EN,
 				      GLB_XTL_EN);
+	if (device_property_read_bool(c->dev, "sprd,internal-headset-detect"))
+		sc2723_headset_detect_init(c);
 	/* both DACs into the mono speaker, each into its HP side */
 	snd_soc_component_update_bits(c, ANA_CDC6,
 				      BIT(CDC6_DACL_AOL) | BIT(CDC6_DACR_AOL),
