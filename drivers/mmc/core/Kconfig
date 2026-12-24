@@ -13,6 +13,20 @@ config PWRSEQ_EMMC
 	  This driver can also be built as a module. If so, the module
 	  will be called pwrseq_emmc.
 
+config PWRSEQ_SC2331
+	tristate "Power sequence for the Spreadtrum SC2331 WLAN/Bluetooth chip"
+	depends on OF && SERIAL_DEV_BUS
+	select CRC_ITU_T
+	select FW_LOADER
+	help
+	  The SC2331 ("Marlin") shows up on its SDIO bus only after a loader
+	  has been sent to it over a UART. This selects support for that, as
+	  a power sequence of the MMC host. The loader is a firmware file that
+	  can't be redistributed.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called pwrseq_sc2331.
+
 config PWRSEQ_SD8787
 	tristate "HW reset support for SD8787 BT + Wifi module"
 	depends on OF && (MWIFIEX != n || BT_MRVL_SDIO != n || LIBERTAS_SDIO != n || WILC1000_SDIO != n)
