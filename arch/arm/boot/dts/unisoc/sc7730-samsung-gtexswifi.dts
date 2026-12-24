@@ -134,6 +134,27 @@
 		regulator-max-microvolt = <3300000>;
 	};
 
+	/*
+	 * WLAN/Bluetooth chip: a DC-DC converter for the core and an LDO for the
+	 * power amplifier. Without limits here they keep the voltage they come
+	 * up with, which the chip runs on.
+	 */
+	vddcon: regulator-vddcon {
+		compatible = "sprd,sc2723-ldo";
+		regulator-name = "vddcon";
+		sprd,pd-reg = <0x814 13>;
+		sprd,vsel-reg = <0xa18 0x3ff>;
+		sprd,min-microvolt = <600000>;
+		sprd,step-microvolt = <3125>;
+	};
+
+	vddwifipa: regulator-vddwifipa {
+		compatible = "sprd,sc2723-ldo";
+		regulator-name = "vddwifipa";
+		sprd,pd-reg = <0x814 11>;
+		sprd,vsel-reg = <0x818 0xff>;
+	};
+
 	/* accelerometer and grip sensor */
 	sensor_vdd: regulator-sensor {
 		compatible = "regulator-fixed";
@@ -298,6 +319,44 @@
 /* Samsung's kernels for this tablet count the days from 2015 on */
 &pmic_rtc {
 	sprd,epoch-year = <2015>;
+};
+
+/* SC2331 "Marlin": its boot ROM is on the UART, WLAN on SDIO1 */
+&uart0 {
+	status = "okay";
+
+	marlin_pwrseq: mcu {
+		compatible = "sprd,sc2331-pwrseq";
+		clocks = <&clk_aux0>;
+		reset-gpios = <&gpio 230 GPIO_ACTIVE_LOW>;
+		vddcon-supply = <&vddcon>;
+		vddwifipa-supply = <&vddwifipa>;
+	};
+};
+
+&sdio1 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	sprd,clk-sel = <2>;	/* 96 MHz like the vendor */
+	bus-width = <4>;
+	max-frequency = <24000000>;
+	cap-sd-highspeed;
+	no-1-8-v;
+	no-sd;
+	no-mmc;
+	non-removable;
+	keep-power-in-suspend;
+	mmc-pwrseq = <&marlin_pwrseq>;
+	status = "okay";
+
+	wifi@1 {
+		compatible = "sprd,sc2331-wlan";
+		reg = <1>;
+		interrupts-extended = <&gpio 45 IRQ_TYPE_EDGE_RISING>;
+		wake-gpios = <&gpio 46 GPIO_ACTIVE_HIGH>;
+		wake-ack-gpios = <&gpio 148 GPIO_ACTIVE_HIGH>;
+		firmware-name = "samsung/gtexswifi/sc2331-config.bin";
+	};
 };
 
 &{/soc} {
