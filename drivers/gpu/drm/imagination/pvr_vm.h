@@ -8,6 +8,7 @@
 
 #include <uapi/drm/pvr_drm.h>
 
+#include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/types.h>
 
@@ -26,6 +27,7 @@ struct drm_pvr_ioctl_get_heap_info_args;
 
 /* Forward declaration from <drm/drm_exec.h> */
 struct drm_exec;
+struct drm_gem_object;
 struct mutex;
 
 /**
@@ -56,6 +58,8 @@ int pvr_vm_map(struct pvr_vm_context *vm_ctx,
 	       u64 device_addr, u64 size);
 int pvr_vm_map_reserved(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
 			u64 device_addr, u64 size);
+int pvr_vm_map_listed(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
+		      u64 pvr_obj_offset, u64 device_addr, u64 size);
 int pvr_vm_unmap_obj(struct pvr_vm_context *vm_ctx,
 		     struct pvr_gem_object *pvr_obj,
 		     u64 device_addr, u64 size);
@@ -70,7 +74,11 @@ struct drm_gem_object *pvr_vm_resv_obj(struct pvr_vm_context *vm_ctx);
 int pvr_vm_submit_lock(struct pvr_vm_context *vm_ctx, struct mutex *nest);
 void pvr_vm_submit_unlock(struct pvr_vm_context *vm_ctx);
 int pvr_vm_prepare_objects(struct pvr_vm_context *vm_ctx, struct drm_exec *exec);
+int pvr_vm_use_bos(struct pvr_vm_context *vm_ctx, struct drm_gem_object **objs, u32 count,
+		   ktime_t now);
 int pvr_vm_validate(struct pvr_vm_context *vm_ctx, struct drm_exec *exec);
+void pvr_vm_job_ran(struct pvr_vm_context *vm_ctx, enum drm_pvr_job_type type,
+		    ktime_t submitted);
 bool pvr_vm_evict_bo(struct drm_gem_object *obj, unsigned int idle_ms,
 		     unsigned int *reason);
 

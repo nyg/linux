@@ -4,13 +4,13 @@
 $id: http://devicetree.org/schemas/display/panel/apple,t8010-lcd.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Apple A10 iPhone LCD sleep control
+title: Apple A10 and A11 iPhone LCD sleep control
 
 maintainers:
   - Paul Scalise <paulscalise1@users.noreply.github.com>
 
 description:
-  The LCD of the A10 iPhones, behind the SoC's Synopsys DesignWare MIPI DSI
+  The LCD of the A10 and A11 iPhones, behind the SoC's Synopsys DesignWare MIPI DSI
   host. The bootloader sets up the DSI link and panel. The host's core and
   top registers provide the timing and PLL configuration for restoring the
   link after system sleep.
@@ -20,7 +20,9 @@ allOf:
 
 properties:
   compatible:
-    const: apple,t8010-lcd
+    enum:
+      - apple,t8010-lcd
+      - apple,t8015-lcd
 
   reg:
     minItems: 1

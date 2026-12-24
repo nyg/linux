@@ -152,11 +152,19 @@
 #define CDMA_CMD_DATA		0x00000103	/* | the variant's cdma_attr */
 #define CDMA_ATTR_V3		0x02000000	/* AppleCDMA, cdma-version 3 and 4 */
 #define CDMA_ATTR_V5		0x0b000000	/* cdma-version 5, memory reads */
+#define CDMA_ATTR_V5_RX		0x07000000	/* cdma-version 5, device-to-memory commands */
 #define CDMA_DBR_MAX		0x7ffffff0
 #define CDMA_MAX_CMDS		64
 
 #define S5L_NCO_MCA0		6
 #define S5L_MCLK_HZ		12000000
+
+/* the A6X's I2S0 as the codec link's clock provider: its clock/format
+ * registers, decoded from iOS's AppleSamsungI2SController configure */
+#define A6X_I2S0_CLKCON		0x101		/* run; nclk/2 = 12 MHz MCLK */
+#define A6X_I2S0_TXCON		0x03100099	/* 2 x 16-bit slots, 32-bit frame */
+#define A6X_I2S0_TXCOM_IDLE	0x01f9ca04	/* TX on, no DMA requests */
+#define A6X_SW2_PIN0_AUD0	0x9000		/* pin0 source: aud0 */
 
 /* the A6's NCO control words (AppleS5L8950XPerformanceController) */
 #define A6_NCO_BUSY		(BIT(30) | BIT(9))
@@ -195,6 +203,20 @@ struct s5l_variant {
 	void (*port_stop)(struct s5l_audio *a, bool capture);
 	void (*port_close)(struct s5l_audio *a);	/* optional */
 
+	/* I2S0 variants: the port generates BCLK/LRCK from NCO0 and its
+	 * MCLK pin from nclk; these override the A5 defaults if non-zero */
+	u32 i2s_txcon;
+	u32 i2s_clkcon;
+	u32 i2s_txcom_idle;
+	u32 sw2_pin0_route;		/* Switch2 pin 0 route, 0: legacy 0xf010 */
+	bool sw2_clear_sel;		/* Switch2 source selector cleared */
+	u32 mclk_hz;			/* rate reported by the codec's mclk */
+	bool capture_only;
+	const struct snd_soc_dapm_widget *dapm_widgets;
+	unsigned int num_dapm_widgets;
+	const struct snd_soc_dapm_route *dapm_routes;
+	unsigned int num_dapm_routes;
+
 	/* MCA variants: the I2S port that makes the amps' MCLK, the pin
 	 * group the amps sit on, the SoC's NCOs and CDMA */
 	unsigned int mclk_port;		/* I2S n: its NCO n, AE2 lane n */
@@ -202,8 +224,10 @@ struct s5l_variant {
 	bool nco_a6;			/* S5L8950X NCO sequence */
 	bool clear_pin9;		/* i2s-switch pin 9 cleared (iPhone 5) */
 	u8 mcs_mclk, mcs_mca;		/* AE2 MCS lane values */
-	u32 cdma_attr;			/* CSR and command bits 24-27 */
+	u32 cdma_attr;			/* CSR and TX command bits 24-27 */
+	u32 cdma_rx_attr;		/* RX command bits 24-27; 0 = cdma_attr */
 	u32 cdma_dcr;			/* extra DCR bits */
+	bool cdma_dar_full;		/* DAR takes the FIFO's full bus address */
 	const struct snd_soc_ops *link_ops;	/* optional */
 	bool ignore_pmdown_time;
 };
@@ -365,13 +389,20 @@ static void s5x_i2s_configure(struct s5l_audio *a)
 {
 	writel(0, a->i2s + I2S_TXCOM);
 	writel(1, a->i2s + I2S_STATUS);			/* flush the FIFOs */
-	writel(I2S_TXCON_IOS, a->i2s + I2S_TXCON);
+	writel(a->v->i2s_txcon ?: I2S_TXCON_IOS, a->i2s + I2S_TXCON);
 	writel(I2S_RXCON_IOS, a->i2s + I2S_RXCON);
 	writel(0, a->i2s + I2S_RXCOM);
-	writel(I2S_CLKCON_MCK4, a->i2s + I2S_CLKCON);
-	writel(a->v->sw2 ? SW2_PIN_I2S0_MASTER : SW1_PIN0_I2S0,
-	       a->sw + (a->v->sw2 ? SW2_PIN(0) : SW1_PIN0));
-	writel(I2S_TXCOM_IDLE, a->i2s + I2S_TXCOM);
+	writel(a->v->i2s_clkcon ?: I2S_CLKCON_MCK4, a->i2s + I2S_CLKCON);
+	if (a->v->sw2) {
+		/* iOS i2sR(aud0, pin0): source selector is cleared */
+		if (a->v->sw2_clear_sel)
+			writel(0, a->sw + 0x14);
+		writel(a->v->sw2_pin0_route ?: SW2_PIN_I2S0_MASTER,
+		       a->sw + SW2_PIN(0));
+	} else {
+		writel(SW1_PIN0_I2S0, a->sw + SW1_PIN0);
+	}
+	writel(a->v->i2s_txcom_idle ?: I2S_TXCOM_IDLE, a->i2s + I2S_TXCOM);
 }
 
 /* 2 x 16-bit slots: BCLK = 32 fs, straight from NCO 0 */
@@ -382,7 +413,7 @@ static int s5x_port_run(struct s5l_audio *a, unsigned int rate)
 	if (a->port_rate == rate)
 		return 0;
 	writel(0, a->acs + AE2_LANE(S5X_AE2_I2S0));	/* registers ungated */
-	if (a->v->sw2 && a->v->mcs_mclk)
+	if (a->v->sw2)
 		writel(a->v->mcs_mclk, a->mcs + AE2_LANE(S5X_AE2_I2S0));
 	ret = s5l_nco_set(a, S5X_NCO_I2S0, 32 * rate);
 	if (ret)
@@ -397,10 +428,15 @@ static int s5x_mclk_enable(struct clk_hw *hw)
 	struct s5l_audio *a = mclk_to_audio(hw);
 	int ret;
 
-	/* already running if the stream's prepare came first */
-	ret = s5x_port_run(a, a->rate ?: 48000);
+	ret = clk_prepare_enable(a->port_clk);
 	if (ret)
 		return ret;
+	/* already running if the stream's prepare came first */
+	ret = s5x_port_run(a, a->rate ?: 48000);
+	if (ret) {
+		clk_disable_unprepare(a->port_clk);
+		return ret;
+	}
 	writel(1, a->sw + (a->v->sw2 ? SW2_PIN_MCK(0) : SW1_PIN0_MCK));
 	a->mclk_on = true;
 	return 0;
@@ -417,11 +453,14 @@ static void s5x_mclk_disable(struct clk_hw *hw)
 	writel(0, a->sw + (a->v->sw2 ? SW2_PIN(0) : SW1_PIN0));
 	writel(I2S_CLKCON_STOP, a->i2s + I2S_CLKCON);
 	s5l_nco_set(a, S5X_NCO_I2S0, 0);
+	clk_disable_unprepare(a->port_clk);
 }
 
 static unsigned long s5x_mclk_recalc_rate(struct clk_hw *hw, unsigned long parent)
 {
-	return S5X_MCLK_HZ;
+	struct s5l_audio *a = mclk_to_audio(hw);
+
+	return a->v->mclk_hz ?: S5X_MCLK_HZ;
 }
 
 static const struct clk_ops s5x_mclk_ops = {
@@ -458,7 +497,8 @@ static void s5x_port_stop(struct s5l_audio *a, bool capture)
 	if (capture)
 		writel(0, a->i2s + I2S_RXCOM);
 	else
-		writel(I2S_TXCOM_IDLE, a->i2s + I2S_TXCOM);
+		writel(a->v->i2s_txcom_idle ?: I2S_TXCOM_IDLE,
+		       a->i2s + I2S_TXCOM);
 }
 
 /* without MCLK, I2S0's power state goes off with the PCM's */
@@ -578,7 +618,10 @@ static int s5l_dma_start(struct s5l_dir *d, unsigned int first)
 	writel(CDMA_CSR_ABORT, ch + CDMA_CSR);
 	udelay(10);
 	writel(dcr, ch + CDMA_DCR);
-	writel(d->fifo & 0xffffff, ch + CDMA_DAR);
+	/* the FIFO's low 24 bits, or its full bus address as AppleCDMA
+	 * writes the config's fifo on the A6X's I2S0 */
+	writel(a->v->cdma_dar_full ? d->fifo : d->fifo & 0xffffff,
+	       ch + CDMA_DAR);
 	writel(CDMA_DBR_MAX, ch + CDMA_DBR);
 	writel(d->cmds_dma + 32 * first, ch + CDMA_CAR);
 	/* the fields this driver sets; bit 0 would lock DCR until reset */
@@ -601,7 +644,9 @@ static void s5l_build_ring(struct s5l_dir *d)
 		__le32 *c = d->cmds + 8 * i;
 
 		c[0] = cpu_to_le32(d->cmds_dma + 32 * ((i + 1) % d->periods));
-		c[1] = cpu_to_le32(CDMA_CMD_DATA | d->a->v->cdma_attr);
+		c[1] = cpu_to_le32(CDMA_CMD_DATA |
+			(d->capture && d->a->v->cdma_rx_attr ?
+			 d->a->v->cdma_rx_attr : d->a->v->cdma_attr));
 		c[2] = cpu_to_le32(d->buf_dma + i * d->period_bytes);
 		c[3] = cpu_to_le32(d->period_bytes);
 	}
@@ -1042,6 +1087,7 @@ static int s5l_card_setup(struct s5l_audio *a, struct device *dev)
 	l->ignore_pmdown_time = a->v->ignore_pmdown_time;
 	l->dai_fmt = a->v->dai_fmt;
 	l->playback_only = !a->has_capture;
+	l->capture_only = a->v->capture_only;
 
 	a->card.dev = dev;
 	a->card.owner = THIS_MODULE;
@@ -1052,6 +1098,10 @@ static int s5l_card_setup(struct s5l_audio *a, struct device *dev)
 	a->card.num_links = 1;
 	a->card.late_probe = s5l_card_late_probe;
 	snd_soc_card_set_drvdata(&a->card, a);
+	a->card.dapm_widgets = a->v->dapm_widgets;
+	a->card.num_dapm_widgets = a->v->num_dapm_widgets;
+	a->card.dapm_routes = a->v->dapm_routes;
+	a->card.num_dapm_routes = a->v->num_dapm_routes;
 	return devm_snd_soc_register_card(dev, &a->card);
 }
 
@@ -1183,8 +1233,19 @@ static int s5l_audio_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	a->card_pdev = platform_device_register_data(dev, "s5l-audio-card",
-						     PLATFORM_DEVID_AUTO, &a, sizeof(a));
+	{
+		struct platform_device_info pdevinfo = {
+			.parent = dev,
+			.fwnode = dev_fwnode(dev),
+			.of_node_reused = true,
+			.name = "s5l-audio-card",
+			.id = PLATFORM_DEVID_AUTO,
+			.data = &a,
+			.size_data = sizeof(a),
+		};
+
+		a->card_pdev = platform_device_register_full(&pdevinfo);
+	}
 	if (IS_ERR(a->card_pdev))
 		return PTR_ERR(a->card_pdev);
 	return devm_add_action_or_reset(dev, s5l_card_unregister, a->card_pdev);
@@ -1237,6 +1298,57 @@ static const struct s5l_variant s5l8955x_variant = {
 	.mcs_mca = 1,
 	.cdma_attr = CDMA_ATTR_V5,
 	.cdma_dcr = BIT(7),
+};
+
+/*
+ * The CS42L81 on SPI1 + I2S0 (ADT /arm-io/i2s0/audio-codec): I2S,
+ * 2 x 16-bit slots.  I2S0 is the clock master: its BCLK/LRCK come from
+ * NCO 0 at 32 fs, and its MCLK pin (nclk / 2 = 12 MHz) clocks the codec
+ * through switch pin 0.  Capture-only: DMIC1A is the built-in microphone.
+ */
+static const struct snd_soc_dapm_widget s5l8955x_codec_widgets[] = {
+	SND_SOC_DAPM_INPUT("Internal Mic"),
+};
+
+static const struct snd_soc_dapm_route s5l8955x_codec_routes[] = {
+	{ "DMIC1A", NULL, "Internal Mic" },
+};
+
+static const struct s5l_variant s5l8955x_i2s_variant = {
+	.sw2 = true,
+	.nco_a6 = true,
+	.i2s_txcon = A6X_I2S0_TXCON,
+	.i2s_clkcon = A6X_I2S0_CLKCON,
+	.i2s_txcom_idle = A6X_I2S0_TXCOM_IDLE,
+	.sw2_pin0_route = A6X_SW2_PIN0_AUD0,
+	.sw2_clear_sel = true,
+	.mclk_hz = 12000000,
+	.mcs_mclk = 0,
+	.port_clk = "i2s",
+	.mclk_name = "s5l-codec-mclk",
+	.mclk_ops = &s5x_mclk_ops,
+	.formats = SNDRV_PCM_FMTBIT_S16_LE,
+	.dai_name = "s5l-i2s0",
+	.stream_name = "CS42L81",
+	.codecs_prop = "apple,audio-codec",
+	.codec_dai = "cs42l81-asp",
+	.card_name = "iPad4Codec",
+	.card_long_name = "iPad 4 microphone",
+	.dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
+		   SND_SOC_DAIFMT_CBP_CFP,
+	.port_prepare = s5x_port_prepare,
+	.port_start = s5x_port_start,
+	.port_stop = s5x_port_stop,
+	.port_close = s5x_port_close,
+	.cdma_attr = CDMA_ATTR_V5,
+	.cdma_rx_attr = CDMA_ATTR_V5_RX,
+	.cdma_dcr = BIT(7),
+	.cdma_dar_full = true,
+	.capture_only = true,
+	.dapm_widgets = s5l8955x_codec_widgets,
+	.num_dapm_widgets = ARRAY_SIZE(s5l8955x_codec_widgets),
+	.dapm_routes = s5l8955x_codec_routes,
+	.num_dapm_routes = ARRAY_SIZE(s5l8955x_codec_routes),
 };
 
 /* the iPhone 5: the mini's path on I2S2 and pin group 2, one amp */
@@ -1333,6 +1445,7 @@ static const struct s5l_variant s5l8942x_i2s_variant = {
 
 static const struct of_device_id s5l_audio_of_match[] = {
 	{ .compatible = "apple,s5l8955x-audio", .data = &s5l8955x_variant },
+	{ .compatible = "apple,s5l8955x-i2s-audio", .data = &s5l8955x_i2s_variant },
 	{ .compatible = "apple,s5l8950x-audio", .data = &s5l8950x_variant },
 	{ .compatible = "apple,s5l8942x-audio", .data = &s5l8942x_variant },
 	{ .compatible = "apple,s5l8942x-i2s-audio", .data = &s5l8942x_i2s_variant },

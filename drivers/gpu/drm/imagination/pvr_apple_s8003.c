@@ -3030,8 +3030,14 @@ static void s8003_pm_feedback(struct pvr_apple *apple, struct s8003_vm *vm)
 	}
 }
 
-static bool pvr_apple_s8003_vm_evictable(struct pvr_apple *apple,
-					      struct pvr_vm_context *vm_ctx)
+/*
+ * A VM with a scene the firmware still works on keeps everything: it can hold
+ * two, and pvr_vm_job_ran() knows the newer one only. The PM may still write
+ * the sets of the last two scenes' VMs, which are not user memory: from those
+ * only what no job of the VM's last scene named goes.
+ */
+static enum pvr_apple_evict pvr_apple_s8003_vm_evictable(struct pvr_apple *apple,
+							 struct pvr_vm_context *vm_ctx)
 {
 	struct pvr_apple_s8003 *s = apple->chip_data;
 	struct s8003_vm *vm = xa_load(&s->vms, (unsigned long)vm_ctx);
@@ -3039,15 +3045,17 @@ static bool pvr_apple_s8003_vm_evictable(struct pvr_apple *apple,
 
 	lockdep_assert_held(&apple->submit_lock);
 	if (!vm || READ_ONCE(apple->fault))
-		return false;
+		return PVR_APPLE_EVICT_NONE;
 	if (vm->attached != s->gen)
-		return true;
-	if (!apple->booted || s->pm_last == vm || s->pm_prev == vm)
-		return false;
+		return PVR_APPLE_EVICT_ALL;
+	if (!apple->booted)
+		return PVR_APPLE_EVICT_NONE;
 	for (i = 0; i < ARRAY_SIZE(vm->pm); i++)
 		if (!s8003_pm_idle(apple, &vm->pm[i]))
-			return false;
-	return true;
+			return PVR_APPLE_EVICT_NONE;
+	if (s->pm_last == vm || s->pm_prev == vm)
+		return PVR_APPLE_EVICT_UNNAMED;
+	return PVR_APPLE_EVICT_ALL;
 }
 
 /*
@@ -3058,20 +3066,25 @@ static bool pvr_apple_s8003_vm_evictable(struct pvr_apple *apple,
  * a VM with an open scene (its geometry job submitted, its fragment job
  * not), the last geometry job's, and the last fragment record's, which a
  * partial render in any later geometry job replays until that job's own
- * fragment job is written. Everything else this check leaves to
- * pvr_vm_evict_bo(): the VM's jobs done and a quiet period.
+ * fragment job is written. It reads them through those jobs' records, so
+ * from such a VM only what no job of its last scene named goes. Everything
+ * else this check leaves to pvr_vm_evict_bo(): the jobs done and a quiet
+ * period.
  */
-static bool t7000_vm_evictable(struct pvr_apple *apple, struct pvr_vm_context *vm_ctx)
+static enum pvr_apple_evict t7000_vm_evictable(struct pvr_apple *apple,
+					       struct pvr_vm_context *vm_ctx)
 {
 	struct pvr_apple_s8003 *s = apple->chip_data;
 	struct s8003_vm *vm = xa_load(&s->vms, (unsigned long)vm_ctx);
 
 	lockdep_assert_held(&apple->submit_lock);
 	if (!vm || READ_ONCE(apple->fault))
-		return false;
+		return PVR_APPLE_EVICT_NONE;
 	if (!apple->booted || vm->attached != s->gen)
-		return true;
-	return !vm->t7000.open && s->t7000_geom_vm != vm && s->t7000_frag_vm != vm;
+		return PVR_APPLE_EVICT_ALL;
+	if (vm->t7000.open || s->t7000_geom_vm == vm || s->t7000_frag_vm == vm)
+		return PVR_APPLE_EVICT_UNNAMED;
+	return PVR_APPLE_EVICT_ALL;
 }
 
 #define S8003_FW_TICKS_PER_US		24

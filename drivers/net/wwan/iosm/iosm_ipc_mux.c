@@ -27,8 +27,7 @@ static int ipc_mux_channel_create(struct iosm_mux *ipc_mux)
 
 	if (!ipc_mux->channel) {
 		dev_err(ipc_mux->dev, "ipc_imem_channel_open failed");
-		ipc_mux->state = MUX_S_ERROR;
-		ipc_mux->event = MUX_E_NOT_APPLICABLE;
+		/* Stay inactive, the next session open tries again. */
 		return -ENODEV; /* MUX channel is not available. */
 	}
 
@@ -122,6 +121,7 @@ static bool ipc_mux_session_open(struct iosm_mux *ipc_mux,
 	ipc_mux->session[if_id].ul_head_pad_len =
 		le32_to_cpu(open_session_resp->ul_head_pad_len);
 	ipc_mux->session[if_id].wwan = ipc_mux->wwan;
+	ipc_mux->session[if_id].if_id = if_id;
 
 	/* Reset the flow ctrl stats of the session */
 	ipc_mux->session[if_id].flow_ctl_en_cnt = 0;
@@ -471,6 +471,10 @@ void ipc_mux_deinit(struct iosm_mux *ipc_mux)
 		channel_close->event = MUX_E_MUX_CHANNEL_CLOSE;
 		ipc_mux_schedule(ipc_mux, &mux_msg);
 	}
+
+	/* Take the MUX away from the tasklet before it is freed. */
+	ipc_mux->imem->mux = NULL;
+	ipc_task_sync(ipc_mux->imem->ipc_task);
 
 	/* Empty the ADB free list. */
 	free_list = &ipc_mux->ul_adb.free_list;

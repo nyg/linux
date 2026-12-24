@@ -172,6 +172,21 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 	DBG("%s: check (%d -> %d)", plane->name,
 			plane_enabled(old_state), plane_enabled(state));
 
+	/*
+	 * The hwpipes a plane holds are recorded in the global state, which
+	 * only follows the plane states that were duplicated from the current
+	 * one. drm_atomic_helper_resume() instead commits the plane state saved
+	 * at suspend, after drm_mode_config_reset(): it still names the hwpipes
+	 * the plane held before suspend, which the global state released when
+	 * the planes were disabled for suspend. Start from the hwpipes the
+	 * current state holds, so that they are assigned again below.
+	 */
+	if (mdp5_state->hwpipe != to_mdp5_plane_state(old_state)->hwpipe ||
+	    mdp5_state->r_hwpipe != to_mdp5_plane_state(old_state)->r_hwpipe) {
+		mdp5_state->hwpipe = to_mdp5_plane_state(old_state)->hwpipe;
+		mdp5_state->r_hwpipe = to_mdp5_plane_state(old_state)->r_hwpipe;
+	}
+
 	max_width = config->hw->lm.max_width << 16;
 	max_height = config->hw->lm.max_height << 16;
 

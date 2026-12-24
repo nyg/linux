@@ -58,6 +58,12 @@ properties:
         $ref: /schemas/connector/usb-connector.yaml#
         unevaluatedProperties: false
 
+      maxim,detect-delay-ms:
+        description:
+          Time from probe to the first cable detection. A board whose USB
+          controller takes VBUS from the MUIC has no USB until then.
+        default: 20000
+
     required:
       - compatible
 

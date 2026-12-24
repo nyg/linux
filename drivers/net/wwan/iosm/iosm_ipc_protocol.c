@@ -52,6 +52,20 @@ static int ipc_protocol_tq_msg_remove(struct iosm_imem *ipc_imem, int arg,
 	return 0;
 }
 
+/* Get the pipe a message is about, or -1 for a message without a pipe. */
+static int ipc_protocol_msg_pipe_nr(enum ipc_msg_prep_type prep,
+				    const union ipc_msg_prep_args *prep_args)
+{
+	switch (prep) {
+	case IPC_MSG_PREP_PIPE_OPEN:
+		return prep_args->pipe_open.pipe->pipe_nr;
+	case IPC_MSG_PREP_PIPE_CLOSE:
+		return prep_args->pipe_close.pipe->pipe_nr;
+	default:
+		return -1;
+	}
+}
+
 int ipc_protocol_msg_send(struct iosm_protocol *ipc_protocol,
 			  enum ipc_msg_prep_type prep,
 			  union ipc_msg_prep_args *prep_args)
@@ -68,6 +82,10 @@ int ipc_protocol_msg_send(struct iosm_protocol *ipc_protocol,
 
 	/* Trap if called from non-preemptible context */
 	might_sleep();
+
+	/* Nobody answers any more. */
+	if (ipc_protocol->imem->phase == IPC_P_OFF_REQ)
+		return -ENODEV;
 
 	response.status = IPC_MEM_MSG_CS_INVALID;
 	init_completion(&response.completion);
@@ -90,27 +108,34 @@ int ipc_protocol_msg_send(struct iosm_protocol *ipc_protocol,
 	}
 
 	/* Wait for the device to respond to the message */
-	switch (wait_for_completion_timeout(&response.completion,
-					    msecs_to_jiffies(exec_timeout))) {
-	case 0:
-		/* Timeout, there was no response from the device.
-		 * Remove the reference to the local response completion
-		 * object as we are no longer interested in the response.
+	if (!wait_for_completion_timeout(&response.completion,
+					 msecs_to_jiffies(exec_timeout))) {
+		/* The tasklet completes the local response object as long as
+		 * the ring refers to it, so remove that reference. A response
+		 * which came in before the removal still counts.
 		 */
 		ipc_task_queue_send_task(ipc_protocol->imem,
 					 ipc_protocol_tq_msg_remove, index,
 					 NULL, 0, true);
-		dev_err(ipc_protocol->dev, "msg timeout");
-		ipc_uevent_send(ipc_protocol->pcie->dev, UEVENT_MDM_TIMEOUT);
-		break;
-	default:
-		/* We got a response in time; check completion status: */
-		if (response.status != IPC_MEM_MSG_CS_SUCCESS) {
+
+		if (!try_wait_for_completion(&response.completion)) {
 			dev_err(ipc_protocol->dev,
-				"msg completion status error %d",
-				response.status);
-			return -EIO;
+				"msg timeout: type %d, pipe %d\n", prep,
+				ipc_protocol_msg_pipe_nr(prep, prep_args));
+			ipc_uevent_send(ipc_protocol->pcie->dev,
+					UEVENT_MDM_TIMEOUT);
+			if (atomic_inc_return(&ipc_protocol->msg_timeouts) >=
+			    IPC_MSG_MAX_TIMEOUTS &&
+			    ipc_protocol->imem->phase == IPC_P_RUN)
+				ipc_imem_modem_lost(ipc_protocol->imem);
+			return -ETIMEDOUT;
 		}
+	}
+
+	if (response.status != IPC_MEM_MSG_CS_SUCCESS) {
+		dev_err(ipc_protocol->dev, "msg completion status error %d",
+			response.status);
+		return -EIO;
 	}
 
 	return 0;
@@ -176,6 +201,8 @@ void ipc_protocol_s2idle_sleep(struct iosm_protocol *ipc_protocol, bool sleep)
 
 bool ipc_protocol_suspend(struct iosm_protocol *ipc_protocol)
 {
+	int ret;
+
 	if (!ipc_pm_prepare_host_sleep(&ipc_protocol->pm))
 		goto err;
 
@@ -190,8 +217,10 @@ bool ipc_protocol_suspend(struct iosm_protocol *ipc_protocol)
 
 	/* Send the sleep message for sync sys calls. */
 	dev_dbg(ipc_protocol->dev, "send TARGET_HOST, ENTER_SLEEP");
-	if (ipc_protocol_msg_send_host_sleep(ipc_protocol,
-					     IPC_HOST_SLEEP_ENTER_SLEEP)) {
+	ret = ipc_protocol_msg_send_host_sleep(ipc_protocol,
+					       IPC_HOST_SLEEP_ENTER_SLEEP);
+	/* CP may still act on an unanswered message, so expect it asleep. */
+	if (ret && ret != -ETIMEDOUT) {
 		/* Sending ENTER_SLEEP message failed, we are still active */
 		ipc_protocol->pm.host_pm_state = IPC_MEM_HOST_PM_ACTIVE;
 		goto err;
@@ -205,12 +234,16 @@ err:
 
 bool ipc_protocol_resume(struct iosm_protocol *ipc_protocol)
 {
+	int ret;
+
 	if (!ipc_pm_prepare_host_active(&ipc_protocol->pm))
 		return false;
 
 	dev_dbg(ipc_protocol->dev, "send TARGET_HOST, EXIT_SLEEP");
-	if (ipc_protocol_msg_send_host_sleep(ipc_protocol,
-					     IPC_HOST_SLEEP_EXIT_SLEEP)) {
+	ret = ipc_protocol_msg_send_host_sleep(ipc_protocol,
+					       IPC_HOST_SLEEP_EXIT_SLEEP);
+	/* Without an answer go on as active, or no doorbell is sent again. */
+	if (ret && ret != -ETIMEDOUT) {
 		ipc_protocol->pm.host_pm_state = IPC_MEM_HOST_PM_SLEEP;
 		return false;
 	}

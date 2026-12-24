@@ -80,6 +80,21 @@ bool apple_sftl_layout_for(u32 subblocks, u8 lpp, struct apple_sftl_layout *out)
 		 * either side of the table's sum. Its boot reads neither.
 		 */
 		layout.cached_stats = true;
+	} else if (subblocks + 16 >= APPLE_SFTL_N41_SUBBLOCKS &&
+		   subblocks < APPLE_SFTL_N41_VFL_FIRST && (!lpp || lpp == 4)) {
+		/* 12H321 on the iPhone 5 (N41): the N42's FTL format on 2048-slot
+		 * superblocks (four lanes of 128 pages).
+		 */
+		layout.subblocks = subblocks;
+		layout.lpp = 4;
+		layout.stride = APPLE_SFTL_N41_STRIDE;
+		layout.lane_slots = 512;
+		layout.logical_pages = APPLE_SFTL_16GB_LOGICAL_PAGES;
+		layout.unmapped_sentinel = 0x7fffffU;
+		layout.map_batch = APPLE_SFTL_16GB_MAP_BATCH;
+		layout.map_min = APPLE_SFTL_16GB_MAP_MIN;
+		layout.footer_max = 16;
+		layout.cached_stats = true;
 	} else {
 		return false;
 	}

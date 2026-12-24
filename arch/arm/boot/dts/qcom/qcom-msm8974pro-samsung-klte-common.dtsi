@@ -662,6 +662,8 @@
 	vmmc-supply = <&vreg_wlan>;
 	vqmmc-supply = <&pma8084_s4>;
 	non-removable;
+	/* brcmfmac keeps the chip powered across system suspend. */
+	keep-power-in-suspend;
 
 	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&sdc2_on>;

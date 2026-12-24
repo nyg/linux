@@ -138,6 +138,7 @@ static int pvr_gem_evict_show(struct seq_file *m, void *unused)
 	static const char *const reasons[] = {
 		"imported", "exported", "protected", "pinned", "pages", "bo-busy",
 		"vm-trylock", "vm-busy", "young", "chip-veto", "op-alloc", "mmu-flush",
+		"bo-young", "bo-named",
 	};
 	unsigned long resident, dontneed;
 	unsigned int i;

@@ -23,6 +23,7 @@
 #include <linux/clk.h>
 #include <linux/bitfield.h>
 #include <linux/completion.h>
+#include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/firmware.h>
 #include <linux/io.h>
@@ -37,6 +38,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/random.h>
+#include <linux/regulator/consumer.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/soc/apple/aop.h>
@@ -1958,6 +1960,22 @@ static int apple_aop_probe(struct platform_device *pdev)
 	ret = devm_clk_bulk_get_all_enabled(dev, &clks);
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "clocks\n");
+
+	/*
+	 * The AOP looks for the Home button's force sensor only at startup.
+	 * It shares the Touch ID sensor's supplies. Follow the delays of
+	 * the Apple device tree's mesa power sequence.
+	 */
+	ret = devm_regulator_get_enable_optional(dev, "mesa-1v8");
+	if (ret && ret != -ENODEV)
+		return dev_err_probe(dev, ret, "mesa-1v8 supply\n");
+	if (!ret) {
+		usleep_range(3000, 4000);
+		ret = devm_regulator_get_enable_optional(dev, "mesa-3v0");
+		if (ret)
+			return dev_err_probe(dev, ret, "mesa-3v0 supply\n");
+		msleep(20);
+	}
 
 	if (apple_aop_is_started(aop))
 		return dev_err_probe(dev, -EBUSY,

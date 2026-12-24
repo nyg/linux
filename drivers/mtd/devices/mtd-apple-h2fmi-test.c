@@ -13,6 +13,11 @@ static const u32 ppn_64gb[] = {
 	8, 3, 2088, 12, 128, 64, 7, 1, 2, 16448,
 };
 
+/* PPN Device Info from an iPhone 5 (N41) running 12H321. */
+static const u32 ppn_n41[] = {
+	2, 1, 2088, 12, 128, 64, 7, 1, 2, 16448,
+};
+
 /* iPhone 5 (N42) SanDisk package, from the live 12H321 ADT. */
 static const u32 ppn_n42[] = {
 	2, 4, 1056, 11, 256, 128, 8, 1, 2, 16448,
@@ -114,6 +119,27 @@ static void h2fmi_n42_geometry_test(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, h2fmi_clean_by_status_package(&g));
 	KUNIT_EXPECT_EQ(test, h2fmi_program_block_limit(&g), 2086U);
 	KUNIT_EXPECT_EQ(test, h2fmi_erase_block_limit(&g), 2056U);
+}
+
+static void h2fmi_n41_geometry_test(struct kunit *test)
+{
+	u8 params[H2FMI_PARAMS_SIZE];
+	struct h2fmi_geometry g;
+	u32 row;
+
+	h2fmi_test_params(params, ppn_n41);
+	KUNIT_ASSERT_EQ(test, h2fmi_parse_geometry(params, sizeof(params), &g), 0);
+	KUNIT_EXPECT_TRUE(test, h2fmi_geometry_writable(&g));
+	KUNIT_EXPECT_EQ(test, h2fmi_erase_block_limit(&g), 2079U);
+	KUNIT_ASSERT_EQ(test, h2fmi_page_row(&g, 1, 2087, 127, &row), 0);
+	KUNIT_EXPECT_EQ(test, row, 0xc13ffU);
+	KUNIT_ASSERT_EQ(test, h2fmi_slc_row(&g, 1, 2087, 63, &row), 0);
+	KUNIT_EXPECT_EQ(test, row, 0x1c13bfU);
+	KUNIT_EXPECT_EQ(test, h2fmi_slc_row(&g, 1, 2087, 64, &row), -EINVAL);
+	KUNIT_EXPECT_EQ(test, h2fmi_page_row(&g, 2, 0, 0, &row), -EINVAL);
+	KUNIT_EXPECT_EQ(test, h2fmi_page_row(&g, 0, 2088, 0, &row), -EINVAL);
+	put_unaligned_le32(3, params + 0x14);
+	KUNIT_EXPECT_EQ(test, h2fmi_parse_geometry(params, sizeof(params), &g), -EOPNOTSUPP);
 }
 
 static void h2fmi_invalid_geometry_test(struct kunit *test)
@@ -527,6 +553,7 @@ static void h2fmi_cdma_test(struct kunit *test)
 static struct kunit_case h2fmi_test_cases[] = {
 	KUNIT_CASE(h2fmi_raw_write_ownership_test),
 	KUNIT_CASE(h2fmi_geometry_test),
+	KUNIT_CASE(h2fmi_n41_geometry_test),
 	KUNIT_CASE(h2fmi_n42_geometry_test),
 	KUNIT_CASE(h2fmi_invalid_geometry_test),
 	KUNIT_CASE(h2fmi_row_test),

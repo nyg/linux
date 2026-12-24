@@ -174,10 +174,9 @@ static void ipc_pm_on_link_wake(struct iosm_pm *ipc_pm, bool ack)
 	 * Pending HP update could be because of sending message was
 	 * put on hold due to Device sleep state or due to TD update
 	 * which could be because of Device Sleep and Host Sleep
-	 * states.
+	 * states. It stays pending if the host state does not allow it yet.
 	 */
-	if (ipc_pm->pending_hpda_update &&
-	    ipc_pm->host_pm_state == IPC_MEM_HOST_PM_ACTIVE)
+	if (ipc_pm->pending_hpda_update)
 		ipc_pm_signal_hpda_doorbell(ipc_pm, IPC_HP_PM_TRIGGER, true);
 }
 

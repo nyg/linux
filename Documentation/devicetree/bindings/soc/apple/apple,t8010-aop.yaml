@@ -78,6 +78,15 @@ properties:
       Clocks the firmware's own peripherals need from its start on, such
       as the MCLK of a speaker amplifier the firmware brings up itself.
 
+  mesa-1v8-supply:
+    description:
+      The 1.8 V supply of the Touch ID sensor, which the Home button's force
+      sensor shares on the iPhone 8 and 8 Plus. The firmware looks for
+      the force sensor as it starts.
+
+  mesa-3v0-supply:
+    description: The 3 V supply shared by the Touch ID and force sensors.
+
   apple,ecid:
     $ref: /schemas/types.yaml#/definitions/uint64
     description:
@@ -322,6 +331,58 @@ properties:
       - "#clock-cells"
     additionalProperties: false
 
+  aop-button:
+    type: object
+    description:
+      The click detection of the iPhone 8's solid-state Home button. The
+      firmware reports a click from the force sensor's scans while the
+      Touch ID sensor detects a finger.
+    properties:
+      compatible:
+        const: apple,t8015-aop-button
+    required:
+      - compatible
+    additionalProperties: false
+
+  mesa:
+    type: object
+    description:
+      The firmware's watch over the Touch ID sensor in the Home button, whose
+      finger detection starts the force sensor's scans.
+    properties:
+      compatible:
+        const: apple,t8015-aop-mesa
+    required:
+      - compatible
+    additionalProperties: false
+
+  turtle:
+    type: object
+    description: The force sensor under the Home button.
+    properties:
+      compatible:
+        const: apple,t8015-aop-turtle
+
+      apple,module-revision:
+        $ref: /schemas/types.yaml#/definitions/string
+        description:
+          The Home button module's revision, the Apple device tree's turtle
+          module-revision.
+
+    patternProperties:
+      "^apple,(bt-pico-cal|bt-inverse-filter-cal|orb-offset-cal|turtle-hot-probe-cal)$":
+        $ref: /schemas/types.yaml#/definitions/uint8-array
+        maxItems: 64
+        description:
+          The unit's factory calibration of the force sensor, the property of
+          the same name (without the prefix) of the Apple device tree's
+          turtle node. No bootloader copies it yet; the driver hands it to
+          the firmware as a property of the service.
+
+    required:
+      - compatible
+    additionalProperties: false
+
 patternProperties:
   "^(accel|gyro|compass|pressure|als|als2)$":
     type: object
@@ -387,6 +448,10 @@ patternProperties:
     required:
       - compatible
     additionalProperties: false
+
+dependencies:
+  mesa-1v8-supply: [ mesa-3v0-supply ]
+  mesa-3v0-supply: [ mesa-1v8-supply ]
 
 required:
   - compatible

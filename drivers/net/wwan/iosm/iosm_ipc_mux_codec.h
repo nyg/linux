@@ -260,7 +260,7 @@ union mux_type_header {
 	struct mux_adbh *adbh;
 };
 
-void ipc_mux_dl_decode(struct iosm_mux *ipc_mux, struct sk_buff *skb);
+bool ipc_mux_dl_decode(struct iosm_mux *ipc_mux, struct sk_buff *skb);
 
 /**
  * ipc_mux_dl_acb_send_cmds - Respond to the Command blocks.

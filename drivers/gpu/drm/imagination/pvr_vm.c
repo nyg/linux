@@ -16,6 +16,7 @@
 #include <drm/drm_gpuvm.h>
 #include <drm/drm_print.h>
 
+#include <linux/atomic.h>
 #include <linux/bug.h>
 #include <linux/container_of.h>
 #include <linux/err.h>
@@ -63,12 +64,14 @@ struct pvr_vm_context {
 	/** @lock: Global lock on this VM. */
 	struct mutex lock;
 
-	/* Latest published job retirement, updated under lock when checking idle. */
-	ktime_t last_retired;
+	/* Use by any job: what a mapping without DRM_PVR_VM_MAP_LISTED waits for. Under @lock. */
+	struct pvr_idle idle;
 
-	/* Latest eviction, and the quiet time the VM has earned before the next. */
-	ktime_t evicted_at;
-	unsigned int quiet_ms;
+	/*
+	 * When the last geometry and the last fragment job handed to the firmware
+	 * were submitted (pvr_vm_job_ran()), as ktime_t.
+	 */
+	atomic64_t last_geom, last_frag;
 
 	/* jiffies after which a submit refreshes LRU recency of all VM BOs. */
 	unsigned long lru_next;
@@ -153,6 +156,9 @@ struct pvr_vm_gpuva {
 	/** @evicted: PTEs absent, even if another VA of this BO is resident. */
 	bool evicted;
 
+	/** @listed: Mapped with %DRM_PVR_VM_MAP_LISTED: only jobs that name the BO use it. */
+	bool listed;
+
 	/**
 	 * @pinned: Range-backed BO only: this VA holds one pin on each page of
 	 * its object range (struct pvr_gem_range). Set while mapped; cleared when
@@ -174,6 +180,23 @@ struct pvr_vm_unpin {
 };
 
 #define to_pvr_vm_gpuva(va) container_of_const(va, struct pvr_vm_gpuva, base)
+
+/**
+ * struct pvr_vm_bo - A buffer object's mappings in one VM context.
+ */
+struct pvr_vm_bo {
+	/** @base: The wrapped drm_gpuvm_bo object. */
+	struct drm_gpuvm_bo base;
+
+	/**
+	 * @evicted: Mappings are evicted and wait for a job that names the BO
+	 * (pvr_vm_use_bos()), not for the VM context's next job: the BO is not on
+	 * the GPUVM's evict list. Protected by the VM context's lock.
+	 */
+	bool evicted;
+};
+
+#define to_pvr_vm_bo(vm_bo) container_of_const(vm_bo, struct pvr_vm_bo, base)
 
 enum pvr_vm_bind_type {
 	PVR_VM_BIND_TYPE_MAP,
@@ -229,6 +252,9 @@ struct pvr_vm_bind_op {
 
 	/** @size: Size of the desired mapping. */
 	u64 size;
+
+	/** @listed: The new mapping's &pvr_vm_gpuva.listed (map only). */
+	bool listed;
 
 	/** @unpins: struct pvr_vm_unpin of VAs this op removed (range-backed BOs). */
 	struct list_head unpins;
@@ -368,7 +394,7 @@ static int
 pvr_vm_bind_op_map_init(struct pvr_vm_bind_op *bind_op,
 			struct pvr_vm_context *vm_ctx,
 			struct pvr_gem_object *pvr_obj, u64 offset,
-			u64 device_addr, u64 size, bool reserved)
+			u64 device_addr, u64 size, bool reserved, bool listed)
 {
 	struct drm_gem_object *obj = gem_from_pvr_gem(pvr_obj);
 	const bool is_user = vm_ctx->is_userspace_context;
@@ -411,6 +437,7 @@ pvr_vm_bind_op_map_init(struct pvr_vm_bind_op *bind_op,
 	bind_op->device_addr = device_addr;
 	bind_op->size = size;
 	bind_op->offset = offset;
+	bind_op->listed = listed;
 
 	return 0;
 
@@ -466,9 +493,12 @@ static void pvr_vm_gpuva_unlink(struct drm_gpuva *va)
 {
 	struct drm_gpuvm_bo *vm_bo = va->vm_bo;
 
-	/* prepare_range() only locks objects with a live VA. */
-	if (vm_bo->evicted && list_is_singular(&vm_bo->list.gpuva))
-		drm_gpuvm_bo_evict(vm_bo, false);
+	/* pvr_vm_prepare_objects() only locks objects with a live VA. */
+	if (list_is_singular(&vm_bo->list.gpuva)) {
+		if (vm_bo->evicted)
+			drm_gpuvm_bo_evict(vm_bo, false);
+		to_pvr_vm_bo(vm_bo)->evicted = false;
+	}
 	drm_gpuva_unlink(va);
 }
 
@@ -501,9 +531,18 @@ pvr_vm_gpuva_map(struct drm_gpuva_op *op, void *op_ctx)
 
 	/* __pvr_vm_map() pinned the range; the VA owns that pin from here. */
 	ctx->new_va->pinned = !!pvr_gem->range;
+	ctx->new_va->listed = ctx->listed;
+	/* Mapping it counts as a use: no eviction before its first job. */
+	if (ctx->listed)
+		pvr_gem->idle.last_retired = max(pvr_gem->idle.last_retired, ktime_get());
 	drm_gpuva_map(&ctx->vm_ctx->gpuvm_mgr, &ctx->new_va->base, &op->map);
 	drm_gpuva_link(&ctx->new_va->base, ctx->gpuvm_bo);
 	ctx->new_va = NULL;
+	/* The BO's evicted mappings are now needed by every job, as this one is. */
+	if (!ctx->listed && to_pvr_vm_bo(ctx->gpuvm_bo)->evicted) {
+		to_pvr_vm_bo(ctx->gpuvm_bo)->evicted = false;
+		drm_gpuvm_bo_evict(ctx->gpuvm_bo, true);
+	}
 
 	return 0;
 }
@@ -586,10 +625,12 @@ pvr_vm_gpuva_remap(struct drm_gpuva_op *op, void *op_ctx)
 	if (op->remap.prev) {
 		ctx->prev_va->evicted = old_va->evicted;
 		ctx->prev_va->pinned = old_va->pinned;
+		ctx->prev_va->listed = old_va->listed;
 	}
 	if (op->remap.next) {
 		ctx->next_va->evicted = old_va->evicted;
 		ctx->next_va->pinned = old_va->pinned;
+		ctx->next_va->listed = old_va->listed;
 	}
 	/* prev and next keep their part of the pin; only the removed middle is dropped. */
 	if (old_va->pinned) {
@@ -683,7 +724,21 @@ static void pvr_gpuvm_free(struct drm_gpuvm *gpuvm)
 
 static int pvr_vm_bo_validate(struct drm_gpuvm_bo *vm_bo, struct drm_exec *exec);
 
+static struct drm_gpuvm_bo *pvr_vm_bo_alloc(void)
+{
+	struct pvr_vm_bo *vm_bo = kzalloc_obj(*vm_bo);
+
+	return vm_bo ? &vm_bo->base : NULL;
+}
+
+static void pvr_vm_bo_free(struct drm_gpuvm_bo *vm_bo)
+{
+	kfree(to_pvr_vm_bo(vm_bo));
+}
+
 static const struct drm_gpuvm_ops pvr_vm_gpuva_ops = {
+	.vm_bo_alloc = pvr_vm_bo_alloc,
+	.vm_bo_free = pvr_vm_bo_free,
 	.vm_bo_validate = pvr_vm_bo_validate,
 	.vm_free = pvr_gpuvm_free,
 	.sm_step_map = pvr_vm_gpuva_map,
@@ -769,7 +824,7 @@ pvr_vm_create_context(struct pvr_device *pvr_dev, bool is_userspace_context)
 		       0, 1ULL << device_addr_bits, 0, 0, &pvr_vm_gpuva_ops);
 
 	mutex_init(&vm_ctx->lock);
-	vm_ctx->last_retired = ktime_get();
+	vm_ctx->idle.last_retired = ktime_get();
 	vm_ctx->lru_next = jiffies;
 	INIT_LIST_HEAD(&vm_ctx->pins);
 	kref_init(&vm_ctx->ref_count);
@@ -948,7 +1003,7 @@ pvr_vm_lock_extra(struct drm_gpuvm_exec *vm_exec)
  */
 static int
 __pvr_vm_map(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
-	     u64 pvr_obj_offset, u64 device_addr, u64 size, bool reserved)
+	     u64 pvr_obj_offset, u64 device_addr, u64 size, bool reserved, bool listed)
 {
 	struct pvr_vm_bind_op bind_op = {0};
 	struct drm_gpuvm_exec vm_exec = {
@@ -966,7 +1021,7 @@ __pvr_vm_map(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
 
 	int err = pvr_vm_bind_op_map_init(&bind_op, vm_ctx, pvr_obj,
 					  pvr_obj_offset, device_addr,
-					  size, reserved);
+					  size, reserved, listed);
 
 	if (err)
 		return err;
@@ -1053,7 +1108,25 @@ int
 pvr_vm_map(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
 	   u64 pvr_obj_offset, u64 device_addr, u64 size)
 {
-	return __pvr_vm_map(vm_ctx, pvr_obj, pvr_obj_offset, device_addr, size, false);
+	return __pvr_vm_map(vm_ctx, pvr_obj, pvr_obj_offset, device_addr, size, false, false);
+}
+
+/**
+ * pvr_vm_map_listed() - Map for the jobs that name the object
+ * @vm_ctx: Target VM context.
+ * @pvr_obj: Target PowerVR memory object.
+ * @pvr_obj_offset: Offset into @pvr_obj to map from.
+ * @device_addr: Virtual device address at the start of the requested mapping.
+ * @size: Size of the requested mapping.
+ *
+ * Like pvr_vm_map(), for %DRM_PVR_VM_MAP_LISTED: the mapping need be in place
+ * only for a job whose &drm_pvr_job.bos names @pvr_obj.
+ */
+int
+pvr_vm_map_listed(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
+		  u64 pvr_obj_offset, u64 device_addr, u64 size)
+{
+	return __pvr_vm_map(vm_ctx, pvr_obj, pvr_obj_offset, device_addr, size, false, true);
 }
 
 /**
@@ -1071,7 +1144,7 @@ int
 pvr_vm_map_reserved(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
 		    u64 device_addr, u64 size)
 {
-	return __pvr_vm_map(vm_ctx, pvr_obj, 0, device_addr, size, true);
+	return __pvr_vm_map(vm_ctx, pvr_obj, 0, device_addr, size, true, false);
 }
 
 /**
@@ -1750,36 +1823,104 @@ struct drm_gem_object *pvr_vm_resv_obj(struct pvr_vm_context *vm_ctx)
 	return drm_gpuvm_resv_obj(&vm_ctx->gpuvm_mgr);
 }
 
-static bool pvr_vm_quiet(struct pvr_vm_context *vm, unsigned int idle_ms)
+/* Every fence of @resv is done, and the quiet time has passed since the last use. */
+static bool pvr_idle_quiet(struct pvr_idle *idle, struct dma_resv *resv, unsigned int idle_ms)
 {
 	struct dma_resv_iter cursor;
 	struct dma_fence *fence;
-	bool idle = true;
+	bool done = true;
 
-	lockdep_assert_held(&vm->lock);
-	dma_resv_iter_begin(&cursor, pvr_vm_get_dma_resv(vm), DMA_RESV_USAGE_BOOKKEEP);
+	dma_resv_iter_begin(&cursor, resv, DMA_RESV_USAGE_BOOKKEEP);
 	dma_resv_for_each_fence_unlocked(&cursor, fence) {
 		/* The signalled bit can be set before the timestamp is published.
 		 * Do not spin or touch a job's lifetime from reclaim.
 		 */
 		if (!dma_fence_is_signaled(fence) ||
 		    !test_bit(DMA_FENCE_FLAG_TIMESTAMP_BIT, &fence->flags)) {
-			idle = false;
+			done = false;
 			break;
 		}
-		vm->last_retired = max(vm->last_retired, dma_fence_timestamp(fence));
+		idle->last_retired = max(idle->last_retired, dma_fence_timestamp(fence));
 	}
 	dma_resv_iter_end(&cursor);
-	return idle && ktime_ms_delta(ktime_get(), vm->last_retired) >=
-	       max(idle_ms, vm->quiet_ms);
+	return done && ktime_ms_delta(ktime_get(), idle->last_retired) >=
+	       max(idle_ms, idle->quiet_ms);
+}
+
+/* Wanted back this soon, the eviction was a loss: outwait twice this gap next time. */
+static void pvr_idle_restored(struct pvr_idle *idle, ktime_t now)
+{
+	if (2 * ktime_ms_delta(now, idle->evicted_at) < PVR_VM_QUIET_MAX_MS)
+		idle->quiet_ms = min(2 * ktime_ms_delta(now, idle->last_retired),
+				     PVR_VM_QUIET_MAX_MS);
+	else
+		idle->quiet_ms = 0;
+}
+
+/**
+ * pvr_vm_job_ran() - Note a render job the firmware now holds the record of
+ * @vm: The job's VM context.
+ * @type: The job's type.
+ * @submitted: The time its submission gave to pvr_vm_use_bos().
+ *
+ * For a firmware that may act on a record after the job's fence
+ * (%PVR_APPLE_EVICT_UNNAMED). Called without the VM lock.
+ */
+void pvr_vm_job_ran(struct pvr_vm_context *vm, enum drm_pvr_job_type type, ktime_t submitted)
+{
+	if (type == DRM_PVR_JOB_TYPE_GEOMETRY)
+		atomic64_set(&vm->last_geom, submitted);
+	else if (type == DRM_PVR_JOB_TYPE_FRAGMENT)
+		atomic64_set(&vm->last_frag, submitted);
+}
+
+/* Whether the BO's mappings in the VM wait for a job that names the BO, all of them. */
+static bool pvr_vm_bo_listed(struct drm_gpuvm_bo *vm_bo)
+{
+	struct drm_gpuva *va;
+
+	drm_gpuvm_bo_for_each_va(va, vm_bo)
+		if (!to_pvr_vm_gpuva(va)->listed)
+			return false;
+	return true;
+}
+
+/*
+ * A listed BO goes by the jobs that named it, whatever else its VM runs. Their
+ * fences are done here (pvr_idle_quiet()), but a firmware may still hold the
+ * records of the VM's last scene: what a job of that scene named stays. The
+ * times are read after the chip's answer: a record written in between only
+ * replaces one, and its own job's fence is pending.
+ */
+static bool pvr_vm_bo_unnamed(struct pvr_vm_context *vm, struct pvr_gem_object *bo)
+{
+	if (!pvr_device_is_apple(vm->pvr_dev))
+		return true;
+	switch (pvr_apple_vm_evictable(vm->pvr_dev, vm)) {
+	case PVR_APPLE_EVICT_ALL:
+		return true;
+	case PVR_APPLE_EVICT_UNNAMED:
+		return ktime_before(bo->idle.last_retired,
+				    min(atomic64_read(&vm->last_geom),
+					atomic64_read(&vm->last_frag)));
+	default:
+		return false;
+	}
 }
 
 /* BO resv stabilizes its vm_bo list; all VM locks are trylocked before edits. */
 bool pvr_vm_evict_bo(struct drm_gem_object *obj, unsigned int idle_ms,
 		     unsigned int *reason)
 {
+	struct pvr_gem_object *bo = gem_to_pvr_gem(obj);
 	struct drm_gpuvm_bo *vm_bo, *last = NULL;
+	ktime_t now = ktime_get();
 	bool success = false;
+
+	if (!pvr_idle_quiet(&bo->idle, obj->resv, idle_ms)) {
+		*reason = 12;
+		return false;
+	}
 
 	drm_gem_for_each_gpuvm_bo(vm_bo, obj) {
 		struct pvr_vm_context *vm = to_pvr_vm_context(vm_bo->vm);
@@ -1789,17 +1930,27 @@ bool pvr_vm_evict_bo(struct drm_gem_object *obj, unsigned int idle_ms,
 			goto unlock;
 		}
 		last = vm_bo;
-		if (!vm->is_userspace_context ||
-		    !dma_resv_test_signaled(pvr_vm_get_dma_resv(vm), DMA_RESV_USAGE_BOOKKEEP)) {
+		if (!vm->is_userspace_context) {
 			*reason = 7;
 			goto unlock;
 		}
-		if (!pvr_vm_quiet(vm, idle_ms)) {
+		if (pvr_vm_bo_listed(vm_bo)) {
+			if (!pvr_vm_bo_unnamed(vm, bo)) {
+				*reason = 13;
+				goto unlock;
+			}
+			continue;
+		}
+		if (!dma_resv_test_signaled(pvr_vm_get_dma_resv(vm), DMA_RESV_USAGE_BOOKKEEP)) {
+			*reason = 7;
+			goto unlock;
+		}
+		if (!pvr_idle_quiet(&vm->idle, pvr_vm_get_dma_resv(vm), idle_ms)) {
 			*reason = 8;
 			goto unlock;
 		}
 		if (pvr_device_is_apple(vm->pvr_dev) &&
-		    !pvr_apple_vm_evictable(vm->pvr_dev, vm)) {
+		    pvr_apple_vm_evictable(vm->pvr_dev, vm) != PVR_APPLE_EVICT_ALL) {
 			*reason = 9;
 			goto unlock;
 		}
@@ -1822,10 +1973,17 @@ bool pvr_vm_evict_bo(struct drm_gem_object *obj, unsigned int idle_ms,
 		 * under vm->lock (pvr_vm_has_evicted()).
 		 */
 		lockdep_assert_held(&vm->lock);
-		/* On any partial failure keep pages and validate all cleared VAs. */
-		if (!vm_bo->evicted)
-			drm_gpuvm_bo_evict(vm_bo, true);
-		vm->evicted_at = ktime_get();
+		/*
+		 * On any partial failure keep pages and validate all cleared VAs:
+		 * at the VM's next job, or for a listed BO at the next that names it.
+		 */
+		if (pvr_vm_bo_listed(vm_bo) && !vm_bo->evicted) {
+			to_pvr_vm_bo(vm_bo)->evicted = true;
+		} else {
+			if (!vm_bo->evicted)
+				drm_gpuvm_bo_evict(vm_bo, true);
+			vm->idle.evicted_at = now;
+		}
 		drm_gpuvm_bo_for_each_va(va, vm_bo) {
 			struct pvr_vm_gpuva *pva = to_pvr_vm_gpuva(va);
 
@@ -1860,6 +2018,7 @@ bool pvr_vm_evict_bo(struct drm_gem_object *obj, unsigned int idle_ms,
 			}
 		}
 	}
+	bo->idle.evicted_at = now;
 	success = true;
 unlock:
 	if (last) {
@@ -1899,7 +2058,7 @@ void pvr_vm_submit_unlock(struct pvr_vm_context *vm)
 	/* Fence reservation may prune completed fences even on a failed submit.
 	 * Keep a conservative quiet-period floor before releasing the VM lock.
 	 */
-	vm->last_retired = max(vm->last_retired, ktime_get());
+	vm->idle.last_retired = max(vm->idle.last_retired, ktime_get());
 	mutex_unlock(&vm->lock);
 }
 
@@ -1948,6 +2107,7 @@ static int pvr_vm_prepare_evicted(struct pvr_vm_context *vm,
 	return err;
 }
 
+/* A shared BO behind listed mappings gets the fence of the jobs that name it only. */
 static int pvr_vm_prepare_shared(struct pvr_vm_context *vm, struct drm_exec *exec)
 {
 	struct drm_gpuva *va;
@@ -1957,7 +2117,8 @@ static int pvr_vm_prepare_shared(struct pvr_vm_context *vm, struct drm_exec *exe
 		struct drm_gem_object *obj = va->gem.obj;
 		int err;
 
-		if (!obj || (!obj->dma_buf && !drm_gem_is_imported(obj)))
+		if (!obj || to_pvr_vm_gpuva(va)->listed ||
+		    (!obj->dma_buf && !drm_gem_is_imported(obj)))
 			continue;
 		err = drm_exec_lock_obj(exec, obj);
 		if (err)
@@ -1968,18 +2129,76 @@ static int pvr_vm_prepare_shared(struct pvr_vm_context *vm, struct drm_exec *exe
 
 int pvr_vm_prepare_objects(struct pvr_vm_context *vm, struct drm_exec *exec)
 {
+	struct drm_gpuva *va;
 	int err = 0;
 
 	lockdep_assert_held(&vm->lock);
-	if (vm->submit_lru_refresh)
-		/* LRU refresh needs every mapped BO locked (no extobjs). */
-		return drm_gpuvm_prepare_range(&vm->gpuvm_mgr, exec, 0,
-					       vm->gpuvm_mgr.mm_range, 0);
-	if (vm->submit_restore)
-		err = pvr_vm_prepare_evicted(vm, exec);
-	if (!err && pvr_device_is_apple(vm->pvr_dev))
+	if (vm->submit_lru_refresh) {
+		/*
+		 * LRU refresh needs every BO locked that this job may use (no
+		 * extobjs). A listed mapping's BO is locked by the job that names it.
+		 */
+		drm_gpuvm_for_each_va(va, &vm->gpuvm_mgr) {
+			if (!va->gem.obj || to_pvr_vm_gpuva(va)->listed)
+				continue;
+			err = drm_exec_lock_obj(exec, va->gem.obj);
+			if (err)
+				return err;
+		}
+	} else if (pvr_device_is_apple(vm->pvr_dev)) {
 		err = pvr_vm_prepare_shared(vm, exec);
+	}
+	if (!err && vm->submit_restore)
+		err = pvr_vm_prepare_evicted(vm, exec);
 	return err;
+}
+
+/**
+ * pvr_vm_use_bos() - Have the buffer objects a job names mapped for it
+ * @vm: The job's VM context, locked with pvr_vm_submit_lock().
+ * @objs: The objects of the job's &drm_pvr_job.bos, their reservations held.
+ * @count: Number of entries in @objs.
+ * @now: The submission's time.
+ *
+ * Brings back the %DRM_PVR_VM_MAP_LISTED mappings that eviction removed and
+ * notes the use. Call before pvr_vm_validate(), and before the MMU flush, of
+ * the same submission. The VM lock keeps the mappings until the job's fence
+ * is on each reservation.
+ *
+ * Return: 0, or -%ENOMEM if a mapping did not come back: a retry resumes there.
+ */
+int pvr_vm_use_bos(struct pvr_vm_context *vm, struct drm_gem_object **objs, u32 count,
+		   ktime_t now)
+{
+	lockdep_assert_held(&vm->lock);
+
+	for (u32 i = 0; i < count; i++) {
+		struct pvr_gem_object *bo = gem_to_pvr_gem(objs[i]);
+		bool update_lru = vm->submit_lru_refresh;
+		struct drm_gpuvm_bo *vm_bo;
+
+		dma_resv_assert_held(objs[i]->resv);
+		drm_gem_for_each_gpuvm_bo(vm_bo, objs[i]) {
+			bool paged_out = bo->pages_evicted;
+
+			if (vm_bo->vm != &vm->gpuvm_mgr || !to_pvr_vm_bo(vm_bo)->evicted)
+				continue;
+			if (pvr_vm_bo_validate(vm_bo, NULL)) {
+				atomic64_inc(&vm->pvr_dev->gem_reclaim.restore_fail);
+				return -ENOMEM;
+			}
+			to_pvr_vm_bo(vm_bo)->evicted = false;
+			pvr_mmu_flush_request_all(vm->pvr_dev);
+			if (paged_out)
+				pvr_idle_restored(&bo->idle, now);
+			atomic64_inc(&vm->pvr_dev->gem_reclaim.restores);
+			update_lru = true;
+		}
+		bo->idle.last_retired = max(bo->idle.last_retired, now);
+		if (update_lru)
+			pvr_gem_lru_update_locked(bo);
+	}
+	return 0;
 }
 
 /*
@@ -2101,14 +2320,7 @@ int pvr_vm_validate(struct pvr_vm_context *vm, struct drm_exec *exec)
 
 	lockdep_assert_held(&vm->lock);
 	if (vm->submit_restore) {
-		ktime_t now = ktime_get();
-
-		/* Wanted back this soon, the eviction was a loss: outwait twice this gap next time. */
-		if (2 * ktime_ms_delta(now, vm->evicted_at) < PVR_VM_QUIET_MAX_MS)
-			vm->quiet_ms = min(2 * ktime_ms_delta(now, vm->last_retired),
-					   PVR_VM_QUIET_MAX_MS);
-		else
-			vm->quiet_ms = 0;
+		pvr_idle_restored(&vm->idle, ktime_get());
 		err = drm_gpuvm_validate(&vm->gpuvm_mgr, exec);
 		if (err) {
 			atomic64_inc(&vm->pvr_dev->gem_reclaim.restore_fail);
@@ -2131,7 +2343,7 @@ int pvr_vm_validate(struct pvr_vm_context *vm, struct drm_exec *exec)
 
 	if (vm->submit_lru_refresh) {
 		drm_gpuvm_for_each_va(va, &vm->gpuvm_mgr)
-			if (va->gem.obj)
+			if (va->gem.obj && !to_pvr_vm_gpuva(va)->listed)
 				pvr_gem_lru_update_locked(gem_to_pvr_gem(va->gem.obj));
 		vm->lru_next = jiffies + PVR_VM_LRU_REFRESH_JIFFIES;
 		/* Nothing after validation needs BO reservations (only VM, ctx, hwrt). */

@@ -596,6 +596,14 @@
 			status = "disabled";
 		};
 
+		lcd: panel@218400000 {
+			compatible = "apple,t8015-lcd";
+			reg = <0x2 0x18400000 0x0 0x1000>,
+			      <0x2 0x18480000 0x0 0x60>;
+			power-domains = <&ps_mipi_dsi>;
+			status = "disabled";
+		};
+
 		dwi_bl: backlight@232200080 {
 			compatible = "apple,t8015-dwi-bl", "apple,dwi-bl";
 			reg = <0x2 0x32200080 0x0 0x8>;

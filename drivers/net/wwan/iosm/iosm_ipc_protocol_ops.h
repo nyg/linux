@@ -406,6 +406,17 @@ struct sk_buff *ipc_protocol_dl_td_process(struct iosm_protocol *ipc_protocol,
 void ipc_protocol_get_head_tail_index(struct iosm_protocol *ipc_protocol,
 				      struct ipc_pipe *pipe, u32 *head,
 				      u32 *tail);
+
+/**
+ * ipc_protocol_completed_tds - Count the TDs which CP has completed since the
+ *				last call, and make their contents readable.
+ * @ipc_protocol:	Pointer to ipc_protocol instance.
+ * @pipe:		Pointer to pipe datastructure.
+ *
+ * Returns: Number of TDs to process, 0 if CP reports an impossible position.
+ */
+u32 ipc_protocol_completed_tds(struct iosm_protocol *ipc_protocol,
+			       struct ipc_pipe *pipe);
 /**
  * ipc_protocol_get_ipc_status - Function for getting the IPC Status
  * @ipc_protocol:	iosm_protocol instance

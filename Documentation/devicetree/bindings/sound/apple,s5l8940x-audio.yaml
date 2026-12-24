@@ -27,6 +27,7 @@ properties:
       - apple,s5l8945x-audio      # iPad 3: I2S0, CS42L63 codec
       - apple,s5l8950x-audio      # iPhone 5: MCA0, one CS35L19
       - apple,s5l8955x-audio      # iPad 4: MCA0, two CS35L19
+      - apple,s5l8955x-i2s-audio  # iPad 4: I2S0, CS42L81 codec (microphone)
 
   reg:
     minItems: 6

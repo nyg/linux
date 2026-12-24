@@ -444,7 +444,8 @@ struct pvr_apple_chip {
 	void (*events)(struct pvr_apple *apple);
 	int (*vm_init)(struct pvr_apple *apple, struct pvr_vm_context *vm_ctx);
 	void (*vm_fini)(struct pvr_apple *apple, struct pvr_vm_context *vm_ctx);
-	bool (*vm_evictable)(struct pvr_apple *apple, struct pvr_vm_context *vm_ctx);
+	enum pvr_apple_evict (*vm_evictable)(struct pvr_apple *apple,
+					     struct pvr_vm_context *vm_ctx);
 	unsigned int (*vm_scenes)(struct pvr_apple *apple, struct pvr_vm_context *vm_ctx);
 	/*
 	 * Whether the firmware orders a fragment job after its geometry job

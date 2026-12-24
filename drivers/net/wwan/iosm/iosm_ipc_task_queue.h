@@ -12,27 +12,34 @@
 #define IPC_THREAD_QUEUE_SIZE 256
 
 /**
+ * struct ipc_task_queue_result - Result of a synchronous call
+ * @done:       Completed once the tasklet function has finished
+ * @response:   Return code of the tasklet function
+ */
+struct ipc_task_queue_result {
+	struct completion done;
+	int response;
+};
+
+/**
  * struct ipc_task_queue_args - Struct for Task queue elements
  * @ipc_imem:   Pointer to struct iosm_imem
  * @msg:        Message argument for tasklet function. (optional, can be NULL)
- * @completion: OS object used to wait for the tasklet function to finish for
- *              synchronous calls
+ * @result:     Result object of the waiting caller for synchronous calls
  * @func:       Function to be called in tasklet (tl) context
  * @arg:        Generic integer argument for tasklet function (optional)
  * @size:       Message size argument for tasklet function (optional)
- * @response:   Return code of tasklet function for synchronous calls
  * @is_copy:    Is true if msg contains a pointer to a copy of the original msg
  *              for async. calls that needs to be freed once the tasklet returns
  */
 struct ipc_task_queue_args {
 	struct iosm_imem *ipc_imem;
 	void *msg;
-	struct completion *completion;
+	struct ipc_task_queue_result *result;
 	int (*func)(struct iosm_imem *ipc_imem, int arg, void *msg,
 		    size_t size);
 	int arg;
 	size_t size;
-	int response;
 	u8 is_copy:1;
 };
 
@@ -42,12 +49,14 @@ struct ipc_task_queue_args {
  * @args:       Message queue of the IPC ipc_task
  * @q_rpos:     First queue element to process.
  * @q_wpos:     First free element of the input queue.
+ * @paused:     Elements are queued, but not processed, while this is not 0.
  */
 struct ipc_task_queue {
 	spinlock_t q_lock; /* for atomic operation on queue */
 	struct ipc_task_queue_args args[IPC_THREAD_QUEUE_SIZE];
 	unsigned int q_rpos;
 	unsigned int q_wpos;
+	unsigned int paused;
 };
 
 /**
@@ -75,6 +84,32 @@ int ipc_task_init(struct ipc_task *ipc_task);
  * @ipc_task:	Pointer to ipc_task structure
  */
 void ipc_task_deinit(struct ipc_task *ipc_task);
+
+/**
+ * ipc_task_sync - Wait until the tasklet has finished its current run.
+ * @ipc_task:	Pointer to ipc_task structure
+ *
+ * The tasklet uses pipes and other objects without a lock. Mark an object as
+ * closed and call this function before the object is freed. Must be called in
+ * process context.
+ */
+void ipc_task_sync(struct ipc_task *ipc_task);
+
+/**
+ * ipc_task_pause - Stop the processing of tasks.
+ * @ipc_task:	Pointer to ipc_task structure
+ *
+ * No task runs any more when this function returns. New tasks stay in the
+ * queue until ipc_task_resume() was called as often as this function. Must be
+ * called in process context.
+ */
+void ipc_task_pause(struct ipc_task *ipc_task);
+
+/**
+ * ipc_task_resume - Continue the processing of tasks after ipc_task_pause().
+ * @ipc_task:	Pointer to ipc_task structure
+ */
+void ipc_task_resume(struct ipc_task *ipc_task);
 
 /**
  * ipc_task_queue_send_task - Synchronously/Asynchronously call a function in

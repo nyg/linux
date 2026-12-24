@@ -17,6 +17,7 @@
 #include "pvr_power.h"
 #include "pvr_queue.h"
 #include "pvr_rogue_fwif_client.h"
+#include "pvr_vm.h"
 
 #include <drm/drm_print.h>
 #include <drm/gpu_scheduler.h>
@@ -61,8 +62,10 @@ static struct dma_fence *pvr_apple_run_job(struct drm_sched_job *sched_job)
 		pvr_power_put(job->pvr_dev);
 	else
 		pvr_apple_fence_bind(job->pvr_dev, fence, sched_job->sched);
-	if (!IS_ERR(fence))
+	if (!IS_ERR(fence)) {
 		pvr_apple_job_ran(job, start);
+		pvr_vm_job_ran(job->ctx->vm_ctx, job->type, job->submitted);
+	}
 	return fence;
 }
 
@@ -71,6 +74,15 @@ static enum drm_gpu_sched_stat pvr_apple_timedout_job(struct drm_sched_job *sche
 	struct pvr_job *job = container_of(sched_job, struct pvr_job, base);
 	struct drm_gpu_scheduler *sched = sched_job->sched;
 	int err;
+
+	/*
+	 * System sleep freezes the scheduler's work, but its timeout may still
+	 * expire: at thaw it then runs before free_job of a job that had ended
+	 * before the GPU was stopped. Nothing hangs, and a reset would lose the
+	 * job's context for nothing.
+	 */
+	if (dma_fence_is_signaled(&sched_job->s_fence->finished))
+		return DRM_GPU_SCHED_STAT_NO_HANG;
 
 	/*
 	 * Report the hang, restart the GPU (every job in flight ends with

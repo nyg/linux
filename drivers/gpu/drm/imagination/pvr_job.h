@@ -68,6 +68,9 @@ struct pvr_job {
 	/** @pvr_dev: Device pointer. */
 	struct pvr_device *pvr_dev;
 
+	/** @submitted: The time its submission gave to pvr_vm_use_bos(). */
+	ktime_t submitted;
+
 	/** @apple_armed: Apple: when the job was armed at submit (statistics). */
 	ktime_t apple_armed;
 

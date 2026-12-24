@@ -1011,7 +1011,8 @@ static void sftl_test_reject_other_geometry(struct kunit *test)
 	struct apple_sftl *sftl = NULL;
 
 	KUNIT_ASSERT_NOT_NULL(test, f);
-	f->provider.caus = 2;
+	/* Two CAUs of these blocks are the iPhone 5 (N41); nothing has four. */
+	f->provider.caus = 4;
 	KUNIT_EXPECT_LT(test, apple_sftl_load(&f->provider, &sftl), 0);
 	KUNIT_EXPECT_PTR_EQ(test, sftl, NULL);
 	KUNIT_EXPECT_EQ(test, f->reads, 0U);
@@ -3610,7 +3611,7 @@ static void sftl_test_block_fence_keeps_ios(struct kunit *test)
 	apple_sftl_checkpoint_free(f->checkpoint);
 }
 
-static int sftl_test_view_match(struct device *dev, void *data)
+static int sftl_test_view_match(struct device *dev, const void *data)
 {
 	return !!strstr(dev_name(dev), "lwvm");
 }
@@ -5446,6 +5447,33 @@ static void sftl_test_16gb_reused_context_block(struct kunit *test)
 	f->remnant_mixed = true;
 	KUNIT_EXPECT_EQ(test, apple_sftl_load(&f->provider, &sftl), -EBADMSG);
 	KUNIT_EXPECT_PTR_EQ(test, sftl, NULL);
+}
+
+/* 12H321 names the previous save's block in a new save, then erases it and
+ * fills it with data (seen on an iPhone 5, 2026-12-23). The named block is
+ * no context; replay maps its records.
+ */
+static void sftl_test_n42_named_block_reused(struct kunit *test)
+{
+	struct t16_fixture *f = t16_fixture(test);
+	struct apple_sftl *sftl = NULL;
+	struct apple_sftl_info info;
+	u32 i;
+
+	KUNIT_ASSERT_NOT_NULL(test, f);
+	f->provider.blocks = N42_BLOCKS;
+	f->blocks = N42_BLOCKS;
+	f->subblocks = N42_SUBBLOCKS;
+	f->vfl_block = N42_BLOCKS - 1;
+	f->base_spare = T16_REMNANT;
+	f->remnant = true;
+	f->remnant_reused = true;
+	KUNIT_ASSERT_EQ(test, apple_sftl_load(&f->provider, &sftl), 0);
+	apple_sftl_get_info(sftl, &info);
+	KUNIT_EXPECT_EQ(test, info.journal_sequence, t16_last(f));
+	for (i = 0; i < 4; i++)
+		t16_expect_page(test, sftl, T16_NEXT_LBA + i, 'x', T16_NEXT_LBA + i);
+	apple_sftl_free(sftl);
 }
 
 static void sftl_test_16gb_moved_context_spare(struct kunit *test)
@@ -7985,6 +8013,7 @@ static struct kunit_case apple_sftl_cases[] = {
 	KUNIT_CASE(sftl_test_16gb_native_summary),
 	KUNIT_CASE(sftl_test_16gb_context_remnant),
 	KUNIT_CASE(sftl_test_16gb_reused_context_block),
+	KUNIT_CASE(sftl_test_n42_named_block_reused),
 	KUNIT_CASE(sftl_test_16gb_moved_context_spare),
 	KUNIT_CASE(sftl_test_16gb_moved_after_checkpoint),
 	KUNIT_CASE(sftl_test_16gb_moved_straddle),

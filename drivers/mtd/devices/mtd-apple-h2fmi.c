@@ -2658,7 +2658,8 @@ static int h2fmi_register_sftl(struct h2fmi *fmi)
 	if (!IS_ENABLED(CONFIG_MTD_APPLE_SFTL) ||
 	    !((g->caus == 8 && g->blocks == 2088 && g->pages == 128 && g->slc_pages == 64) ||
 	      (g->caus == 2 && g->blocks == 1064 && g->pages == 256 && g->slc_pages == 128) ||
-	      (g->caus == 2 && g->blocks == 1056 && g->pages == 256 && g->slc_pages == 128)))
+	      (g->caus == 2 && g->blocks == 1056 && g->pages == 256 && g->slc_pages == 128) ||
+	      (g->caus == 2 && g->blocks == 2088 && g->pages == 128 && g->slc_pages == 64)))
 		return 0;
 	fmi->ppn_ops.read_page = h2fmi_ppn_read;
 	if (fmi->a6)

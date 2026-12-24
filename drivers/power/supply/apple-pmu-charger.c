@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Apple Dialog PMU USB charger (D1946, D1972, D1974; extensible by match data).
+ * Apple Dialog PMU USB charger (D1946, D1972, D1974, D2018; extensible by match data).
  *
  * iBEC hands over with the PMU USB input current limit at 0x02 (~100 mA).
  * Rather than applying a fixed limit regardless of what is plugged in, this
@@ -108,6 +108,28 @@
 #define D1974_ADC_CH_DMON	6
 #define D1974_HARD_MAX_MA	2400
 #define D1974_REV0_MAX_CODE	0xb2
+
+/*
+ * Dialog D2018 (iPad 4: P101/P102/P103).  From iOS 10.2.1's
+ * AppleD2018PMUPowerSource (0x80958224) and read on a P103 under Linux:
+ *   - 0x42 is the USB input current limit, code = (8 * mA - 600) / 100,
+ *     with none of iBEC's D1946 corrections, up to 0xff; iBoot leaves 0x01
+ *     and the PMU puts 0x02 (100 mA) back on a replug.
+ *   - 0x0b bit 6 is VBUS online: 0x6b with a cable in, and it follows an
+ *     unplug and replug within the poll (0x01..0x0a are the events).
+ *   - 0x1f bit 2 is input suspend (iOS sets it below 75 mA; never here).
+ *   - Armed on a Mac's port with the gauge's temperature: 0x42 ramped to
+ *     0x4a (1000 mA) with no sag and the battery charged.
+ * Its ADC's data monitor channel is not known: no adc entry, so the board
+ * keeps the fixed target with sag backoff.  The P103's ADT /charger gives
+ * usb-input-limit-max 0x960 (2400 mA), as the iPad 3's does.
+ */
+#define D2018_STATUS0		0x0b	/* bit 6: VBUS present */
+#define D2018_STATUS0_VBUS	BIT(6)
+#define D2018_INSUSP0		0x1f	/* bit 2: input suspend */
+#define D2018_INSUSP0_SUSPEND	BIT(2)
+#define D2018_ILIM		0x42
+#define D2018_HARD_MAX_MA	2400
 
 #define ILIM_MIN_CODE		0x02	/* D1946/D1974 ~100 mA; their sag value */
 #define ILIM_STEP		8	/* D1946/D1974 codes per ramp step (~100 mA) */
@@ -282,6 +304,15 @@ static unsigned int d1972_code_to_ma(const struct pmu_chg *c, u8 code)
 	return code <= D1972_MIN_CODE ? 100 : 70 + code * 10;
 }
 
+/* D2018: the D1946's code without iBEC's corrections */
+static u8 d2018_ma_to_code(const struct pmu_chg *c, unsigned int ma)
+{
+	ma = min_t(unsigned int, ma, D2018_HARD_MAX_MA);
+	if (ma <= 100)
+		return ILIM_MIN_CODE;
+	return min_t(unsigned int, (8 * ma - 600) / 100, 0xff);
+}
+
 static const struct pmu_chg_chip pmu_d1946_chip = {
 	.name = "D1946",
 	.status0_reg = D1946_STATUS0,
@@ -339,6 +370,22 @@ static const struct pmu_chg_chip pmu_d1974_chip = {
 		.mv_offset = 40,
 		.mv_fullscale = 5000,
 	},
+};
+
+static const struct pmu_chg_chip pmu_d2018_chip = {
+	.name = "D2018",
+	.status0_reg = D2018_STATUS0,
+	.vbus_mask = D2018_STATUS0_VBUS,
+	.ilim_reg = D2018_ILIM,
+	.min_code = ILIM_MIN_CODE,
+	.ramp_step = ILIM_STEP,
+	.log_regs = { D2018_INSUSP0 },
+	.n_log_regs = 1,
+	.insusp_reg = D2018_INSUSP0,
+	.insusp_mask = D2018_INSUSP0_SUSPEND,
+	.hard_max_ma = D2018_HARD_MAX_MA,
+	.ma_to_code = d2018_ma_to_code,
+	.code_to_ma = d1946_code_to_ma,
 };
 
 static unsigned int pmu_chg_code_to_ma(const struct pmu_chg *c, u8 code)
@@ -1142,6 +1189,7 @@ static const struct of_device_id pmu_chg_of_match[] = {
 	{ .compatible = "apple,pmu-d1946-charger", .data = &pmu_d1946_chip },
 	{ .compatible = "apple,pmu-d1972-charger", .data = &pmu_d1972_chip },
 	{ .compatible = "apple,pmu-d1974-charger", .data = &pmu_d1974_chip },
+	{ .compatible = "apple,pmu-d2018-charger", .data = &pmu_d2018_chip },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pmu_chg_of_match);

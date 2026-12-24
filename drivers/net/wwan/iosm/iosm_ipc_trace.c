@@ -171,10 +171,21 @@ struct iosm_trace *ipc_trace_init(struct iosm_imem *ipc_imem)
  */
 void ipc_trace_deinit(struct iosm_trace *ipc_trace)
 {
+	struct iosm_imem *ipc_imem;
+
 	if (!ipc_trace)
 		return;
 
+	ipc_imem = ipc_trace->ipc_imem;
+
 	debugfs_remove(ipc_trace->ctrl_file);
+	if (ipc_trace->mode == TRACE_ENABLE)
+		ipc_imem_sys_port_close(ipc_imem, ipc_trace->channel);
+
+	/* The tasklet looks at the trace channel for all control data. */
+	ipc_imem->trace = NULL;
+	ipc_task_sync(ipc_imem->ipc_task);
+
 	relay_close(ipc_trace->ipc_rchan);
 	mutex_destroy(&ipc_trace->trc_mutex);
 	kfree(ipc_trace);

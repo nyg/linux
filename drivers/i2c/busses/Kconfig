@@ -1018,6 +1018,19 @@ config I2C_APPLE
 	  This driver can also be built as a module. If so, the module
 	  will be called i2c-apple.
 
+config I2C_APPLE_AOP
+	tristate "Apple iPhone 7 I2C bus shared with the AOP"
+	depends on APPLE_AOP_SPUAPP
+	depends on GPIOLIB && PINCTRL
+	select I2C_ALGOBIT
+	help
+	  Say Y here to use the Home button of an iPhone 7 or 7 Plus. Its
+	  force sensor sits on an I2C bus that the Always-On Processor uses
+	  for the bottom speaker's amplifier. This driver takes turns with it.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called i2c-apple-aop.
+
 config I2C_PCA_PLATFORM
 	tristate "PCA9564/PCA9665 as platform device"
 	select I2C_ALGOPCA

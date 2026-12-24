@@ -23,20 +23,6 @@
 	touchscreen-size-y = <1920>;
 };
 
-&smc {
-	smc_regulators: regulators {
-		compatible = "apple,t8015-smc-regulator";
-
-		mesa_1v8: mesa-1v8 {
-			regulator-name = "mesa-1v8";
-		};
-
-		mesa_3v0: mesa-3v0 {
-			regulator-name = "mesa-3v0";
-		};
-	};
-};
-
 &spi3 {
 	status = "okay";
 

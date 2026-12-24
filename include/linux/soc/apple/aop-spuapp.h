@@ -30,4 +30,11 @@ struct apple_spuapp *devm_apple_spuapp_get(struct device *dev);
  */
 int apple_spuapp_amp_state(struct apple_spuapp *sp, const char *amp, u8 state);
 
+/*
+ * Keep the AOP off its amplifiers' I2C bus, for a driver that uses the bus
+ * from the AP: no amplifier changes its state until the unlock. May sleep.
+ */
+void apple_spuapp_i2c_lock(struct apple_spuapp *sp);
+void apple_spuapp_i2c_unlock(struct apple_spuapp *sp);
+
 #endif /* _LINUX_SOC_APPLE_AOP_SPUAPP_H_ */

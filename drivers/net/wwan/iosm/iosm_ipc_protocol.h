@@ -32,6 +32,11 @@
  */
 #define IPC_MSG_COMPLETE_RUN_DEFAULT_TIMEOUT 500 /* 0.5 seconds */
 
+/* Number of messages which a running modem leaves without a response, with no
+ * other sign of life in between, before it is given up.
+ */
+#define IPC_MSG_MAX_TIMEOUTS 3
+
 /* Default time out for sending IPC messages like open pipe, close pipe etc.
  * during boot mode.
  *
@@ -114,6 +119,8 @@ struct ipc_protocol_ap_shm {
  * @dev:		Pointer to device structure
  * @phy_ap_shm:		Physical/Mapped representation of the shared memory info
  * @old_msg_tail:	Old msg tail ptr, until AP has handled ACK's from CP
+ * @msg_timeouts:	Number of messages without a response since the last sign
+ *			of life from CP
  */
 struct iosm_protocol {
 	struct ipc_protocol_ap_shm *p_ap_shm;
@@ -124,6 +131,7 @@ struct iosm_protocol {
 	struct device *dev;
 	dma_addr_t phy_ap_shm;
 	u32 old_msg_tail;
+	atomic_t msg_timeouts;
 };
 
 /**

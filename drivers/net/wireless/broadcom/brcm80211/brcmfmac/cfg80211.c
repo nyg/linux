@@ -6775,6 +6775,7 @@ brcmf_bss_connect_done(struct brcmf_cfg80211_info *cfg,
 			set_bit(BRCMF_VIF_STATUS_CONNECTED,
 				&ifp->vif->sme_state);
 			conn_params.status = WLAN_STATUS_SUCCESS;
+			conn_params.links[0].bssid = profile->bssid;
 		} else {
 			clear_bit(BRCMF_VIF_STATUS_EAP_SUCCESS,
 				  &ifp->vif->sme_state);
@@ -6784,7 +6785,6 @@ brcmf_bss_connect_done(struct brcmf_cfg80211_info *cfg,
 			bphy_err(ifp->drvr, "connect failed: event %u status %u reason %u\n",
 				 e->event_code, e->status, e->reason);
 		}
-		conn_params.links[0].bssid = profile->bssid;
 		conn_params.req_ie = conn_info->req_ie;
 		conn_params.req_ie_len = conn_info->req_ie_len;
 		conn_params.resp_ie = conn_info->resp_ie;

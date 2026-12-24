@@ -82,6 +82,18 @@ static inline int h2fmi_parse_geometry(const u8 *params, size_t len,
 		return 0;
 	}
 	/*
+	 * iPhone 5 (N41) 16 GB, 12H321: the 64 GB P105 die (2088 blocks of
+	 * 128 MLC / 64 SLC pages, 12 block and 7 page bits) with two CAUs a
+	 * bus instead of eight (cau-bits 1). Parameters as the package
+	 * reported them on a live N41AP.
+	 */
+	if (g.caus == 2 && g.cau_bits == 1 && g.blocks == 2088 &&
+	    g.block_bits == 12 && g.pages == 128 && g.slc_pages == 64 &&
+	    g.page_bits == 7) {
+		*geometry = g;
+		return 0;
+	}
+	/*
 	 * iPhone 5 (N42) SanDisk 1Xnm64GeX2, PPN 1.5.5: the P105 16 GB
 	 * address layout with 1056 instead of 1064 blocks per CAU (live
 	 * 12H321 ADT flash-controller0/disk: caus 2, cau-bits 4,
@@ -124,7 +136,8 @@ static inline bool h2fmi_geometry_writable(const struct h2fmi_geometry *g)
 {
 	return (g->caus == 2 && g->blocks == 1064) ||
 	       (g->caus == 8 && g->blocks == 2088) ||
-	       (g->caus == 2 && g->blocks == 1056);
+	       (g->caus == 2 && g->blocks == 1056) ||
+	       (g->caus == 2 && g->blocks == 2088);
 }
 
 static inline int h2fmi_page_row(const struct h2fmi_geometry *g,
@@ -161,9 +174,19 @@ static inline u32 h2fmi_program_block_limit(const struct h2fmi_geometry *g)
 	return g->blocks > 2 ? g->blocks - 2 : 0;
 }
 
+/*
+ * The iPhone 5 (N41) 2088-block package: 2079 superblocks (its VFL header),
+ * then the BFN area in 2079..2085 and the VFL in 2086..2087. Nothing at or
+ * above 2079 is ever erased.
+ */
+#define H2FMI_N41_BLOCKS	2088U
+#define H2FMI_N41_SUPERBLOCKS	2079U
+
 /* Exclusive upper bound on the blocks a single-row erase may address. */
 static inline u32 h2fmi_erase_block_limit(const struct h2fmi_geometry *g)
 {
+	if (g->caus == 2 && g->blocks == H2FMI_N41_BLOCKS)
+		return H2FMI_N41_SUPERBLOCKS;
 	if (g->caus == 2 && g->blocks == H2FMI_SANDISK_BLOCKS)
 		return g->blocks - H2FMI_SANDISK_TAIL;
 	return g->blocks > H2FMI_BOOTSTRAP_BLOCKS ?

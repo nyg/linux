@@ -14,3 +14,69 @@
 &i2c_led_gpioex_pins {
 	pins = "gpio120", "gpio121";
 };
+
+/ {
+	/*
+	 * MAX77804K (USB switch, charger, motor and flash LED) on a GPIO I2C
+	 * bus, as Samsung's klte kernel describes it (msm8974pro-max77804k-k.dtsi).
+	 * It shares the MAX77693's register map and is bound to its driver;
+	 * only the USB switch is described so far.
+	 */
+	i2c-gpio-muic {
+		compatible = "i2c-gpio";
+		sda-gpios = <&tlmm 60 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&tlmm 61 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&muic_i2c_pins>;
+
+		pmic@66 {
+			compatible = "maxim,max77693";
+			reg = <0x66>;
+			interrupts-extended = <&tlmm 102 IRQ_TYPE_LEVEL_LOW>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&muic_irq_pin>;
+
+			muic: muic {
+				compatible = "maxim,max77693-muic";
+				/* USB waits for the first detection (see &usb) */
+				maxim,detect-delay-ms = <100>;
+			};
+		};
+	};
+};
+
+/*
+ * The USB PHY reports VBUS only when software tells it a cable is there
+ * (ULPI MISC_A VBUSVLDEXT, phy-qcom-usb-hs); without an extcon it relies on
+ * what the bootloader left, and a boot that did not use USB in lk2nd never
+ * connects. The MUIC detects the cable: the PHY and the controller take
+ * VBUS and ID from it, as the other MSM8974 boards take them from the
+ * charger.
+ */
+&usb {
+	extcon = <&muic>, <&muic>;
+};
+
+&usb_hs1_phy {
+	extcon = <&muic>;
+};
+
+&tlmm {
+	muic_i2c_pins: muic-i2c-state {
+		pins = "gpio60", "gpio61";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	/* No pull in the SoC, as Samsung's MAX77804K driver sets it */
+	muic_irq_pin: muic-irq-state {
+		pins = "gpio102";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};

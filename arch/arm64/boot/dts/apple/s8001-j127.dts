@@ -18,3 +18,13 @@
 &wifi {
 	brcm,board-type = "apple,simbaa";
 };
+
+/* ADT isp sensor-type: 0x8c on J127 (0x8d on J128) */
+&isp {
+	apple,platform-id = <0x8c>;
+	status = "okay";
+};
+
+&dart_isp {
+	status = "okay";
+};

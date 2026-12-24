@@ -60,7 +60,14 @@ void ipc_release_irq(struct iosm_pcie *ipc_pcie)
 int ipc_acquire_irq(struct iosm_pcie *ipc_pcie)
 {
 	struct pci_dev *pdev = ipc_pcie->pci;
+	unsigned long flags = IRQF_ONESHOT;
 	int i, rc = -EINVAL;
+
+	/* A running modem asks the host before it enters or leaves its own
+	 * sleep state, and waits for the answer.
+	 */
+	if (ipc_pcie->flags & IPC_PCIE_KEEP_RUNNING)
+		flags |= IRQF_NO_SUSPEND;
 
 	ipc_pcie->nvec = pci_alloc_irq_vectors(pdev, IPC_MSI_VECTORS,
 					       IPC_MSI_VECTORS, PCI_IRQ_MSI);
@@ -75,7 +82,7 @@ int ipc_acquire_irq(struct iosm_pcie *ipc_pcie)
 
 	for (i = 0; i < ipc_pcie->nvec; ++i) {
 		rc = request_threaded_irq(pdev->irq + i, NULL,
-					  ipc_msi_interrupt, IRQF_ONESHOT,
+					  ipc_msi_interrupt, flags,
 					  KBUILD_MODNAME, ipc_pcie);
 		if (rc) {
 			dev_err(ipc_pcie->dev, "unable to grab IRQ, rc=%d", rc);

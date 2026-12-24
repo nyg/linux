@@ -49,10 +49,11 @@ void ipc_protocol_msg_hp_update(struct iosm_imem *ipc_imem)
 	u32 head = le32_to_cpu(ipc_protocol->p_ap_shm->msg_head);
 	u32 new_head = (head + 1) % IPC_MEM_MSG_ENTRIES;
 
+	/* Publish the message before advancing the shared head. */
+	dma_wmb();
+
 	/* Update head pointer and fire doorbell. */
 	ipc_protocol->p_ap_shm->msg_head = cpu_to_le32(new_head);
-	ipc_protocol->old_msg_tail =
-		le32_to_cpu(ipc_protocol->p_ap_shm->msg_tail);
 
 	ipc_pm_signal_hpda_doorbell(&ipc_protocol->pm, IPC_HP_MR, false);
 }
@@ -213,12 +214,11 @@ bool ipc_protocol_msg_process(struct iosm_imem *ipc_imem, int irq)
 	struct iosm_protocol *ipc_protocol = ipc_imem->ipc_protocol;
 	struct ipc_rsp **rsp_ring = ipc_protocol->rsp_ring;
 	bool msg_processed = false;
-	u32 i;
+	u32 i, tail;
 
-	if (le32_to_cpu(ipc_protocol->p_ap_shm->msg_tail) >=
-			IPC_MEM_MSG_ENTRIES) {
-		dev_err(ipc_protocol->dev, "msg_tail out of range: %d",
-			le32_to_cpu(ipc_protocol->p_ap_shm->msg_tail));
+	tail = le32_to_cpu(READ_ONCE(ipc_protocol->p_ap_shm->msg_tail));
+	if (tail >= IPC_MEM_MSG_ENTRIES) {
+		dev_err(ipc_protocol->dev, "msg_tail out of range: %u", tail);
 		return msg_processed;
 	}
 
@@ -226,8 +226,10 @@ bool ipc_protocol_msg_process(struct iosm_imem *ipc_imem, int irq)
 	    irq != ipc_protocol->p_ap_shm->ci.msg_irq_vector)
 		return msg_processed;
 
-	for (i = ipc_protocol->old_msg_tail;
-	     i != le32_to_cpu(ipc_protocol->p_ap_shm->msg_tail);
+	/* Read the messages only after the tail which covers them. */
+	dma_rmb();
+
+	for (i = ipc_protocol->old_msg_tail; i != tail;
 	     i = (i + 1) % IPC_MEM_MSG_ENTRIES) {
 		union ipc_mem_msg_entry *msg =
 			&ipc_protocol->p_ap_shm->msg_ring[i];
@@ -247,6 +249,9 @@ bool ipc_protocol_msg_process(struct iosm_imem *ipc_imem, int irq)
 	}
 
 	ipc_protocol->old_msg_tail = i;
+	if (msg_processed)
+		atomic_set(&ipc_protocol->msg_timeouts, 0);
+
 	return msg_processed;
 }
 
@@ -484,6 +489,35 @@ void ipc_protocol_get_head_tail_index(struct iosm_protocol *ipc_protocol,
 
 	if (tail)
 		*tail = le32_to_cpu(ipc_ap_shm->tail_array[pipe->pipe_nr]);
+}
+
+/* Get the number of TDs which CP has completed and AP has not processed yet. */
+u32 ipc_protocol_completed_tds(struct iosm_protocol *ipc_protocol,
+			       struct ipc_pipe *pipe)
+{
+	u32 tail, cnt;
+
+	tail = le32_to_cpu(READ_ONCE(ipc_protocol->p_ap_shm->tail_array[pipe->pipe_nr]));
+
+	cnt = tail - pipe->old_tail;
+	if (tail < pipe->old_tail)
+		cnt += pipe->nr_of_entries;
+
+	/* CP cannot complete more TDs than it was given. */
+	if (tail >= pipe->nr_of_entries || cnt > pipe->nr_of_queued_entries) {
+		dev_err_ratelimited(ipc_protocol->dev,
+				    "pipe %d: invalid tail %u\n",
+				    pipe->pipe_nr, tail);
+		return 0;
+	}
+
+	/* Read the TDs and buffers only after the tail which covers them. */
+	dma_rmb();
+
+	if (cnt)
+		atomic_set(&ipc_protocol->msg_timeouts, 0);
+
+	return cnt;
 }
 
 /* Frees the TDs given to CP.  */

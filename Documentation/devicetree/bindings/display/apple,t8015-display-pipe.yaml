@@ -54,6 +54,12 @@ properties:
       - description: MIPI DSI transmitter (mipi_dsi)
       - description: Display pixel processing (disp0_ppp)
 
+  apple,panel:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The iPhones' MIPI DSI panel, which sleeps while the display is
+      blanked and in system sleep.
+
 required:
   - compatible
   - reg

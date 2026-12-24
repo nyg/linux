@@ -50,6 +50,7 @@
 #define SMSTA_TOM	BIT(6)
 
 #define CTL_EN		BIT(11)
+#define CTL_MTR		BIT(9)
 #define CTL_CLK_M	GENMASK(7, 0)
 
 #define SMSTA_XFER_CLEAR	(SMSTA_XEN | SMSTA_MTO | SMSTA_MTN | SMSTA_TOM)
@@ -94,7 +95,12 @@ static u32 pasemi_ctl_value(struct pasemi_smbus *smbus)
 
 static void pasemi_reset(struct pasemi_smbus *smbus)
 {
-	reg_write(smbus, REG_CTL, pasemi_ctl_value(smbus));
+	/*
+	 * Always flush the transmit FIFO. T8010 runs without the legacy flush
+	 * bits, and what a transfer leaves behind after a NACK runs into the
+	 * next one, which then gets a NACK as well.
+	 */
+	reg_write(smbus, REG_CTL, pasemi_ctl_value(smbus) | CTL_MTR);
 	if (smbus->hw_init)
 		smbus->hw_init(smbus);
 

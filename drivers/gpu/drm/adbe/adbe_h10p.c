@@ -77,7 +77,9 @@
 #include <drm/drm_gem_dma_helper.h>
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_managed.h>
+#include <drm/drm_modeset_helper.h>
 #include <drm/drm_modeset_helper_vtables.h>
+#include <drm/drm_panel.h>
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_vblank.h>
@@ -177,6 +179,8 @@ struct h10p {
 	struct drm_crtc crtc;
 	struct drm_encoder encoder;
 	struct drm_connector connector;
+	struct device_node *dsi_panel_node;
+	struct drm_panel *dsi_panel;
 	void __iomem *regs;
 
 	/* The panel mode iBoot left running, and its boot framebuffer. */
@@ -599,9 +603,39 @@ static void h10p_crtc_atomic_flush(struct drm_crtc *crtc,
 	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
 }
 
+static void h10p_dsi_panel_set(struct h10p *h10p, bool on)
+{
+	if (!h10p->dsi_panel) {
+		struct drm_panel *panel;
+
+		if (!h10p->dsi_panel_node)
+			return;
+		panel = of_drm_find_panel(h10p->dsi_panel_node);
+		if (IS_ERR(panel))
+			return;
+		h10p->dsi_panel = panel;
+		drm_panel_prepare(panel);
+		drm_panel_enable(panel);
+		if (on)
+			return;
+	}
+	if (on) {
+		drm_panel_prepare(h10p->dsi_panel);
+		drm_panel_enable(h10p->dsi_panel);
+	} else {
+		drm_panel_disable(h10p->dsi_panel);
+		drm_panel_unprepare(h10p->dsi_panel);
+	}
+}
+
 static void h10p_crtc_atomic_enable(struct drm_crtc *crtc,
 				    struct drm_atomic_commit *state)
 {
+	struct h10p *h10p = to_h10p(crtc->dev);
+
+	h10p_dsi_panel_set(h10p, true);
+	writel(INT_ERRORS | INT_VBI, h10p->regs + H10P_INT_STATUS);
+	h10p_set_inten(h10p, INT_ERRORS);
 	drm_crtc_vblank_on(crtc);
 }
 
@@ -646,6 +680,8 @@ static void h10p_crtc_atomic_disable(struct drm_crtc *crtc,
 	drm_crtc_vblank_off(crtc);
 	h10p->next_dirty = false;
 	h10p_park(h10p);
+	h10p_set_inten(h10p, 0);
+	h10p_dsi_panel_set(h10p, false);
 
 	spin_lock_irqsave(&crtc->dev->event_lock, flags);
 	if (crtc_state->event && !crtc_state->active) {
@@ -1210,6 +1246,16 @@ static void h10p_put_runtime(void *dev)
 	pm_runtime_put_noidle(dev);
 }
 
+static void h10p_put_node(void *np)
+{
+	of_node_put(np);
+}
+
+static void h10p_panel_unlink(void *link)
+{
+	device_link_del(link);
+}
+
 static int h10p_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1243,6 +1289,32 @@ static int h10p_probe(struct platform_device *pdev)
 		return ret;
 
 	platform_set_drvdata(pdev, h10p);
+	h10p->dsi_panel_node = of_parse_phandle(dev->of_node, "apple,panel", 0);
+	if (h10p->dsi_panel_node) {
+		struct platform_device *panel;
+		struct device_link *link;
+
+		ret = devm_add_action_or_reset(dev, h10p_put_node, h10p->dsi_panel_node);
+		if (ret)
+			return ret;
+
+		/*
+		 * The pipe calls the panel during modeset suspend and resume,
+		 * and the panel's suspend expects those calls to have run.
+		 * Order the pipe against the panel, as adbe does on A10. This
+		 * also puts the panel's kexec handoff after ours.
+		 */
+		panel = of_find_device_by_node(h10p->dsi_panel_node);
+		if (!panel)
+			return -EPROBE_DEFER;
+		link = device_link_add(dev, &panel->dev, DL_FLAG_STATELESS);
+		put_device(&panel->dev);
+		if (!link)
+			return dev_err_probe(dev, -EINVAL, "cannot order panel sleep\n");
+		ret = devm_add_action_or_reset(dev, h10p_panel_unlink, link);
+		if (ret)
+			return ret;
+	}
 
 	ret = h10p_kms_init(h10p, pdev);
 	if (ret == -EPROBE_DEFER)
@@ -1293,6 +1365,26 @@ static void h10p_shutdown(struct platform_device *pdev)
 	h10p_release(platform_get_drvdata(pdev));
 }
 
+static int h10p_suspend(struct device *dev)
+{
+	struct h10p *h10p = dev_get_drvdata(dev);
+
+	if (!h10p->kms)
+		return 0;
+	return drm_mode_config_helper_suspend(&h10p->drm);
+}
+
+static int h10p_resume(struct device *dev)
+{
+	struct h10p *h10p = dev_get_drvdata(dev);
+
+	if (!h10p->kms)
+		return 0;
+	return drm_mode_config_helper_resume(&h10p->drm);
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(h10p_pm_ops, h10p_suspend, h10p_resume);
+
 static const struct of_device_id h10p_of_match[] = {
 	{ .compatible = "apple,t8015-display-pipe" },
 	{ }
@@ -1306,6 +1398,7 @@ static struct platform_driver h10p_platform_driver = {
 	.driver = {
 		.name = "apple-adbe-h10p",
 		.of_match_table = h10p_of_match,
+		.pm = pm_sleep_ptr(&h10p_pm_ops),
 	},
 };
 module_platform_driver(h10p_platform_driver);

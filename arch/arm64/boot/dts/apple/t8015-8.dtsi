@@ -16,12 +16,44 @@
 	};
 };
 
+/* Both iPhone 8 models power the force sensor from the Touch ID rails. */
+&aop {
+	mesa-1v8-supply = <&mesa_1v8>;
+	mesa-3v0-supply = <&mesa_3v0>;
+
+	aop-button {
+		compatible = "apple,t8015-aop-button";
+	};
+
+	mesa {
+		compatible = "apple,t8015-aop-mesa";
+	};
+
+	turtle {
+		compatible = "apple,t8015-aop-turtle";
+	};
+};
+
 &dart_isp {
 	status = "okay";
 };
 
 &dart_isp_dapf {
 	status = "okay";
+};
+
+&smc {
+	smc_regulators: regulators {
+		compatible = "apple,t8015-smc-regulator";
+
+		mesa_1v8: mesa-1v8 {
+			regulator-name = "mesa-1v8";
+		};
+
+		mesa_3v0: mesa-3v0 {
+			regulator-name = "mesa-3v0";
+		};
+	};
 };
 
 &dwi_bl {
@@ -42,7 +74,24 @@
 		touch_hv: regulator-touch-hv {
 			compatible = "apple,chestnut-touch-hv-regulator";
 		};
+
+		lcd_ldo: regulator-lcd {
+			compatible = "apple,chestnut-lcd-regulator";
+			regulator-name = "lcd";
+			regulator-boot-on;
+		};
 	};
+};
+
+&lcd {
+	reset-gpios = <&pinctrl_ap 107 GPIO_ACTIVE_LOW>;
+	power-supply = <&lcd_ldo>;
+	backlight = <&dwi_bl>;
+	status = "okay";
+};
+
+&disp0 {
+	apple,panel = <&lcd>;
 };
 
 /*

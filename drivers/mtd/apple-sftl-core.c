@@ -292,6 +292,10 @@ static const struct sftl_geometry sftl_16gb_n42 = {
 	.equal_sequences = true,
 	/* 12H321 closes these 4096-slot blocks with 4 to 16 chunks */
 	.footer_chunks = 16,
+	/* 12H321 names the previous save's block in a new save, then erases it
+	 * and fills it with data (sftl_16gb_n41).
+	 */
+	.reused_names = true,
 	.torn_in_place = true,
 	.stale_context_role = true,
 	.type_lba_records = true,
@@ -327,12 +331,58 @@ static const struct sftl_geometry sftl_16gb_n42 = {
 	.native_trim = true,
 };
 
+/*
+ * iPhone 5 (N41) 16 GB PPN, 12H321 (iOS 8.4.1): the N42's FTL on a package
+ * of 2088 blocks of 128 MLC (64 SLC) pages, two CAUs on each of two buses,
+ * as read on a live N41AP (2026-12-20): VFL headers mirrored on all four
+ * lanes in blocks 2086 and 2087 (SLC), FTL and VFL superblocks 2079, so
+ * 2048-slot superblocks and a 7-block area in 2079..2085. The shared
+ * fenced writer appends behind the LwVM fence; the provider never erases
+ * at or above block 2079.
+ */
+static const struct sftl_geometry sftl_16gb_n41 = {
+	.lpp = 4,
+	.buses = 2, .caus = 2, .lanes = 4, .blocks = 2088, .pages = 128,
+	.subblocks = APPLE_SFTL_N41_SUBBLOCKS, .vfl_pages = 64, .vfl_first = APPLE_SFTL_N41_VFL_FIRST,
+	.bootstrap = { 2087, 2086 }, .nr_bootstrap = 2,
+	.map_batch = 16,
+	.writer = true,
+	.fenced_write = true,
+	.disk_pages = 3906250, .lpages = 3906266,
+	.summary_sequences = true,
+	.equal_sequences = true,
+	/* 12H321 closes these 2048-slot blocks with a 4-chunk summary in the
+	 * last page of lane 3 (blocks 1, 100 and 2000 read on 2026-12-20).
+	 */
+	.footer_chunks = 4,
+	/* 12H321 names the previous save's block in a new save, then erases it
+	 * and fills it with data: seen on an N41AP on 2026-12-23 (block 924,
+	 * named by the save in block 2006, held newer type-1 pages).
+	 */
+	.reused_names = true,
+	.torn_in_place = true,
+	.stale_context_role = true,
+	.type_lba_records = true,
+	.blank_vfl_bank = true,
+	/* Allocation, checkpoints, reclaim and TRIM as on the N42, which runs
+	 * the same 12H321 FTL: see sftl_16gb_n42 for where each comes from.
+	 */
+	.blank_dirty_first = true,
+	.torn_context_loses = true,
+	.targeted_reload = true,
+	.retire_tokens = true,
+	.checkpoint = &apple_sftl_12h321_checkpoint_ops,
+	.gc_reserve = 6,
+	.native_trim = true,
+};
+
 static const struct sftl_geometry *const sftl_geometries[] = {
 	&sftl_64gb,
 	&sftl_16gb,
 	&sftl_32gb,
 	&sftl_64gb_8k,
 	&sftl_16gb_n42,
+	&sftl_16gb_n41,
 };
 
 struct sftl_run {

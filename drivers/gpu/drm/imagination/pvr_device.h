@@ -112,7 +112,7 @@ struct pvr_device {
 		atomic_long_t requested;
 		atomic64_t evicted_bytes;
 		atomic64_t scans, evicts, purges, restores, restore_fail;
-		atomic64_t skip[12];
+		atomic64_t skip[14];
 		/* Bytes of GEM memory pinned by our backings (whole objects + range pages). */
 		atomic64_t pinned_bytes;
 		/* Range-backed objects (powervr.range_backing): count, sizes, pinned pages. */

@@ -155,7 +155,9 @@ static void hx_spi_set_cs(struct spi_device *spid, int enable)
     if(!spi->csgpio || cs >= spi->csgpio->ndescs)
         return;
 
-    gpiod_direction_output(spi->csgpio->desc[cs], !enable);
+    /* gpiolib descriptors carry the chip-select polarity (SPI core makes
+     * cs-gpios active low by default), so the logical value is enable. */
+    gpiod_direction_output(spi->csgpio->desc[cs], enable);
 }
 
 /*

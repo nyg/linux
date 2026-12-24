@@ -17,9 +17,15 @@
  * The AOP drives the bottom speaker's amplifier ("btmspk") and the Taptic
  * Engine's ("arc"), CS35L25s on its own I2C bus. Each gets its 20-byte
  * configuration from Apple's device tree (the SPUApp node's
- * spkamp-config_btmspk and spkamp-config_arc) before its first state change.
- * A state change answers 0xe00002d5 (busy) while the amplifier ramps, and
- * reading the property back gives the result once it is done.
+ * spkamp-config_btmspk and spkamp-config_arc) when the driver probes. A state
+ * change answers 0xe00002d5 (busy) while the amplifier ramps, and reading the
+ * property back gives the result once it is done.
+ *
+ * The firmware stores a configuration and writes it to the amplifier only when
+ * it switches that amplifier on from "off"; for one that is already on, the
+ * new configuration has no effect. Other services of the AOP switch the
+ * amplifiers on as well: the one of the solid-state Home button holds both in
+ * standby while a finger is on the button.
  *
  * The firmware stops (and the AOP has to be restarted) on an "off" for a
  * line that is not on. The two lines are therefore clocks, whose counts the
@@ -201,6 +207,19 @@ int apple_spuapp_amp_state(struct apple_spuapp *sp, const char *amp, u8 state)
 }
 EXPORT_SYMBOL_GPL(apple_spuapp_amp_state);
 
+/* The AOP uses the amplifiers' bus for their configuration and state changes. */
+void apple_spuapp_i2c_lock(struct apple_spuapp *sp)
+{
+	mutex_lock(&sp->amp_lock);
+}
+EXPORT_SYMBOL_GPL(apple_spuapp_i2c_lock);
+
+void apple_spuapp_i2c_unlock(struct apple_spuapp *sp)
+{
+	mutex_unlock(&sp->amp_lock);
+}
+EXPORT_SYMBOL_GPL(apple_spuapp_i2c_unlock);
+
 static void spuapp_put(void *data)
 {
 	put_device(data);
@@ -336,6 +355,16 @@ static int apple_spuapp_probe(struct platform_device *pdev)
 		if (amp->len <= 0 || amp->len > SPUAPP_AMP_CONFIG_MAX)
 			return dev_err_probe(dev, -EINVAL, "%s\n", amp->prop);
 		of_property_read_u8_array(dev->of_node, amp->prop, amp->cfg, amp->len);
+
+		/*
+		 * Now, before another service of the AOP switches the amplifier
+		 * on. If it fails, the first state change tries again.
+		 */
+		mutex_lock(&sp->amp_lock);
+		ret = spuapp_amp_configure(sp, amp);
+		mutex_unlock(&sp->amp_lock);
+		if (ret)
+			dev_warn(dev, "amplifier %s not configured yet: %d\n", amp->name, ret);
 	}
 
 	sp->clk_data = devm_kzalloc(dev, struct_size(sp->clk_data, hws, ARRAY_SIZE(lines)),

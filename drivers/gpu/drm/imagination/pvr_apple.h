@@ -227,6 +227,14 @@ enum pvr_apple_ioctl {
 	APPLE_IOCTLS
 };
 
+/* What eviction may take from a VM context (pvr_apple_vm_evictable()) */
+enum pvr_apple_evict {
+	PVR_APPLE_EVICT_NONE,
+	/* Buffer objects that no job of the VM's last scene named (&drm_pvr_job.bos) */
+	PVR_APPLE_EVICT_UNNAMED,
+	PVR_APPLE_EVICT_ALL,
+};
+
 #if IS_ENABLED(CONFIG_DRM_POWERVR_APPLE)
 void pvr_apple_debugfs_init(struct pvr_device *pvr_dev, struct dentry *root);
 void pvr_apple_ioctl_time(struct pvr_device *pvr_dev, enum pvr_apple_ioctl ioctl, ktime_t start);
@@ -256,7 +264,8 @@ bool pvr_apple_fw_dep(struct pvr_job *job, struct dma_fence *f);
 int pvr_apple_job_add_fw_dep(struct pvr_job *job, struct dma_fence *uf);
 void pvr_apple_job_armed(struct pvr_job *job, struct dma_fence *finished);
 int pvr_apple_job_prepare_resources(struct pvr_job *job);
-bool pvr_apple_vm_evictable(struct pvr_device *pvr_dev, struct pvr_vm_context *vm_ctx);
+enum pvr_apple_evict pvr_apple_vm_evictable(struct pvr_device *pvr_dev,
+					    struct pvr_vm_context *vm_ctx);
 int pvr_apple_vm_init(struct pvr_device *pvr_dev, struct pvr_vm_context *vm_ctx);
 void pvr_apple_mmu_flush(struct pvr_device *pvr_dev);
 void pvr_apple_vm_fini(struct pvr_device *pvr_dev, struct pvr_vm_context *vm_ctx);
@@ -305,10 +314,10 @@ static inline int pvr_apple_job_prepare_resources(struct pvr_job *job)
 	return 0;
 }
 
-static inline bool pvr_apple_vm_evictable(struct pvr_device *pvr_dev,
-					struct pvr_vm_context *vm_ctx)
+static inline enum pvr_apple_evict pvr_apple_vm_evictable(struct pvr_device *pvr_dev,
+							  struct pvr_vm_context *vm_ctx)
 {
-	return true;
+	return PVR_APPLE_EVICT_ALL;
 }
 
 static inline int pvr_apple_vm_init(struct pvr_device *pvr_dev, struct pvr_vm_context *vm_ctx)

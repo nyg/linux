@@ -89,14 +89,10 @@ static int ipc_imem_tq_td_alloc_timer(struct iosm_imem *ipc_imem, int arg,
 		ipc_protocol_doorbell_trigger(ipc_imem->ipc_protocol,
 					      IPC_HP_DL_PROCESS);
 
-	if (retry_allocation) {
-		ipc_imem->hrtimer_period =
-		ktime_set(0, IPC_TD_ALLOC_TIMER_PERIOD_MS * 1000 * 1000ULL);
-		if (!hrtimer_active(&ipc_imem->td_alloc_timer))
-			hrtimer_start(&ipc_imem->td_alloc_timer,
-				      ipc_imem->hrtimer_period,
-				      HRTIMER_MODE_REL);
-	}
+	if (retry_allocation && !hrtimer_active(&ipc_imem->td_alloc_timer))
+		hrtimer_start(&ipc_imem->td_alloc_timer,
+			      ms_to_ktime(IPC_TD_ALLOC_TIMER_PERIOD_MS),
+			      HRTIMER_MODE_REL);
 	return 0;
 }
 
@@ -134,7 +130,8 @@ ipc_imem_fast_update_timer_cb(struct hrtimer *hr_timer)
 static int ipc_imem_tq_adb_timer_cb(struct iosm_imem *ipc_imem, int arg,
 				    void *msg, size_t size)
 {
-	ipc_mux_ul_adb_finish(ipc_imem->mux);
+	if (ipc_imem->mux)
+		ipc_mux_ul_adb_finish(ipc_imem->mux);
 	return 0;
 }
 
@@ -202,14 +199,10 @@ void ipc_imem_td_update_timer_start(struct iosm_imem *ipc_imem)
 		return;
 	}
 
-	if (!hrtimer_active(&ipc_imem->tdupdate_timer)) {
-		ipc_imem->hrtimer_period =
-		ktime_set(0, TD_UPDATE_DEFAULT_TIMEOUT_USEC * 1000ULL);
-		if (!hrtimer_active(&ipc_imem->tdupdate_timer))
-			hrtimer_start(&ipc_imem->tdupdate_timer,
-				      ipc_imem->hrtimer_period,
-				      HRTIMER_MODE_REL);
-	}
+	if (!hrtimer_active(&ipc_imem->tdupdate_timer))
+		hrtimer_start(&ipc_imem->tdupdate_timer,
+			      us_to_ktime(TD_UPDATE_DEFAULT_TIMEOUT_USEC),
+			      HRTIMER_MODE_REL);
 }
 
 void ipc_imem_hrtimer_stop(struct hrtimer *hr_timer)
@@ -224,13 +217,10 @@ void ipc_imem_hrtimer_stop(struct hrtimer *hr_timer)
  */
 void ipc_imem_adb_timer_start(struct iosm_imem *ipc_imem)
 {
-	if (!hrtimer_active(&ipc_imem->adb_timer)) {
-		ipc_imem->hrtimer_period =
-			ktime_set(0, IOSM_AGGR_MUX_ADB_FINISH_TIMEOUT_NSEC);
+	if (!hrtimer_active(&ipc_imem->adb_timer))
 		hrtimer_start(&ipc_imem->adb_timer,
-			      ipc_imem->hrtimer_period,
+			      ns_to_ktime(IOSM_AGGR_MUX_ADB_FINISH_TIMEOUT_NSEC),
 			      HRTIMER_MODE_REL);
-	}
 }
 
 bool ipc_imem_ul_write_td(struct iosm_imem *ipc_imem)
@@ -246,10 +236,10 @@ bool ipc_imem_ul_write_td(struct iosm_imem *ipc_imem)
 	for (i = 0; i < ipc_imem->nr_of_channels; i++) {
 		channel = &ipc_imem->channels[i];
 
-		if (channel->state != IMEM_CHANNEL_ACTIVE)
-			continue;
-
 		pipe = &channel->ul_pipe;
+
+		if (channel->state != IMEM_CHANNEL_ACTIVE || !pipe->is_open)
+			continue;
 
 		/* Get the reference to the skbuf accumulator list. */
 		ul_list = &channel->ul_list;
@@ -329,14 +319,16 @@ static void ipc_imem_boot_rx(struct iosm_imem *imem, struct sk_buff *skb)
 	rcu_read_unlock();
 }
 
-/* Analyze the packet type and distribute it. */
-static void ipc_imem_dl_skb_process(struct iosm_imem *ipc_imem,
+/* Analyze the packet type and distribute it. Returns true if it is data for
+ * user space or the network stack, and not for the driver itself.
+ */
+static bool ipc_imem_dl_skb_process(struct iosm_imem *ipc_imem,
 				    struct ipc_pipe *pipe, struct sk_buff *skb)
 {
 	u16 port_id;
 
 	if (!skb)
-		return;
+		return false;
 
 	/* An AT/control or IP packet is expected. */
 	switch (pipe->channel->ctype) {
@@ -345,46 +337,42 @@ static void ipc_imem_dl_skb_process(struct iosm_imem *ipc_imem,
 		ipc_pcie_addr_unmap(ipc_imem->pcie, IPC_CB(skb)->len,
 				    IPC_CB(skb)->mapping,
 				    IPC_CB(skb)->direction);
+		if (ipc_is_trace_channel(ipc_imem, port_id)) {
+			ipc_trace_port_rx(ipc_imem, skb);
+			return false;
+		}
 		if (port_id == IPC_MEM_CTRL_CHL_ID_7)
 			ipc_imem_boot_rx(ipc_imem, skb);
-		else if (ipc_is_trace_channel(ipc_imem, port_id))
-			ipc_trace_port_rx(ipc_imem, skb);
 		else
 			wwan_port_rx(ipc_imem->ipc_port[port_id]->iosm_port,
 				     skb);
-		break;
+		return true;
 
 	case IPC_CTYPE_WWAN:
 		if (pipe->channel->if_id == IPC_MEM_MUX_IP_CH_IF_ID)
-			ipc_mux_dl_decode(ipc_imem->mux, skb);
+			return ipc_mux_dl_decode(ipc_imem->mux, skb);
 		break;
 	default:
 		dev_err(ipc_imem->dev, "Invalid channel type");
 		break;
 	}
+
+	return false;
 }
 
 /* Process the downlink data and pass them to the char or net layer. */
 static void ipc_imem_dl_pipe_process(struct iosm_imem *ipc_imem,
 				     struct ipc_pipe *pipe)
 {
-	s32 cnt = 0, processed_td_cnt = 0;
 	struct ipc_mem_channel *channel;
-	u32 head = 0, tail = 0;
+	u32 cnt, processed_td_cnt;
 	bool processed = false;
+	bool received = false;
 	struct sk_buff *skb;
 
 	channel = pipe->channel;
 
-	ipc_protocol_get_head_tail_index(ipc_imem->ipc_protocol, pipe, &head,
-					 &tail);
-	if (pipe->old_tail != tail) {
-		if (pipe->old_tail < tail)
-			cnt = tail - pipe->old_tail;
-		else
-			cnt = pipe->nr_of_entries - pipe->old_tail + tail;
-	}
-
+	cnt = ipc_protocol_completed_tds(ipc_imem->ipc_protocol, pipe);
 	processed_td_cnt = cnt;
 
 	/* Seek for pipes with pending DL data. */
@@ -392,8 +380,14 @@ static void ipc_imem_dl_pipe_process(struct iosm_imem *ipc_imem,
 		skb = ipc_protocol_dl_td_process(ipc_imem->ipc_protocol, pipe);
 
 		/* Analyze the packet type and distribute it. */
-		ipc_imem_dl_skb_process(ipc_imem, pipe, skb);
+		received |= ipc_imem_dl_skb_process(ipc_imem, pipe, skb);
 	}
+
+	/* The data may announce an incoming call. If the modem may wake the
+	 * system, end the system sleep or stop the system on its way into it.
+	 */
+	if (received)
+		pm_wakeup_dev_event(ipc_imem->dev, IPC_DL_WAKEUP_MS, true);
 
 	/* try to allocate new empty DL SKbs from head..tail - 1*/
 	while (ipc_imem_dl_skb_alloc(ipc_imem, pipe))
@@ -416,12 +410,10 @@ static void ipc_imem_dl_pipe_process(struct iosm_imem *ipc_imem,
 	 * Start Fast update timer only for IP channel if all the TDs were
 	 * used in last process.
 	 */
-	if (processed && (processed_td_cnt == pipe->nr_of_entries - 1)) {
-		ipc_imem->hrtimer_period =
-		ktime_set(0, FORCE_UPDATE_DEFAULT_TIMEOUT_USEC * 1000ULL);
+	if (processed && (processed_td_cnt == pipe->nr_of_entries - 1))
 		hrtimer_start(&ipc_imem->fast_update_timer,
-			      ipc_imem->hrtimer_period, HRTIMER_MODE_REL);
-	}
+			      us_to_ktime(FORCE_UPDATE_DEFAULT_TIMEOUT_USEC),
+			      HRTIMER_MODE_REL);
 
 	if (ipc_imem->app_notify_dl_pend)
 		complete(&ipc_imem->dl_pend_sem);
@@ -432,22 +424,12 @@ static void ipc_imem_ul_pipe_process(struct iosm_imem *ipc_imem,
 				     struct ipc_pipe *pipe)
 {
 	struct ipc_mem_channel *channel;
-	u32 tail = 0, head = 0;
 	struct sk_buff *skb;
-	s32 cnt = 0;
+	u32 cnt;
 
 	channel = pipe->channel;
 
-	/* Get the internal phase. */
-	ipc_protocol_get_head_tail_index(ipc_imem->ipc_protocol, pipe, &head,
-					 &tail);
-
-	if (pipe->old_tail != tail) {
-		if (pipe->old_tail < tail)
-			cnt = tail - pipe->old_tail;
-		else
-			cnt = pipe->nr_of_entries - pipe->old_tail + tail;
-	}
+	cnt = ipc_protocol_completed_tds(ipc_imem->ipc_protocol, pipe);
 
 	/* Free UL buffers. */
 	while (cnt--) {
@@ -528,21 +510,22 @@ static int ipc_imem_tq_startup_timer_cb(struct iosm_imem *ipc_imem, int arg,
 	if (ipc_imem_phase_update(ipc_imem) != IPC_P_RUN)
 		return -EIO;
 
-	if (ipc_mmio_get_ipc_state(ipc_imem->mmio) ==
-	    IPC_MEM_DEVICE_IPC_UNINIT) {
+	switch (ipc_mmio_get_ipc_state(ipc_imem->mmio)) {
+	case IPC_MEM_DEVICE_IPC_UNINIT:
 		ipc_imem->ipc_requested_state = IPC_MEM_DEVICE_IPC_INIT;
 
 		ipc_doorbell_fire(ipc_imem->pcie, IPC_DOORBELL_IRQ_IPC,
 				  IPC_MEM_DEVICE_IPC_INIT);
 
-		ipc_imem->hrtimer_period = ktime_set(0, 100 * 1000UL * 1000ULL);
 		/* reduce period to 100 ms to check for mmio init state */
+		ipc_imem->startup_timer_period = ms_to_ktime(100);
 		if (!hrtimer_active(&ipc_imem->startup_timer))
 			hrtimer_start(&ipc_imem->startup_timer,
-				      ipc_imem->hrtimer_period,
+				      ipc_imem->startup_timer_period,
 				      HRTIMER_MODE_REL);
-	} else if (ipc_mmio_get_ipc_state(ipc_imem->mmio) ==
-		   IPC_MEM_DEVICE_IPC_INIT) {
+		break;
+
+	case IPC_MEM_DEVICE_IPC_INIT:
 		/* Startup complete  - disable timer */
 		ipc_imem_hrtimer_stop(&ipc_imem->startup_timer);
 
@@ -551,6 +534,17 @@ static int ipc_imem_tq_startup_timer_cb(struct iosm_imem *ipc_imem, int arg,
 		ipc_imem->ipc_requested_state = IPC_MEM_DEVICE_IPC_RUNNING;
 		ipc_doorbell_fire(ipc_imem->pcie, IPC_DOORBELL_IRQ_IPC,
 				  IPC_MEM_DEVICE_IPC_RUNNING);
+		break;
+
+	case IPC_MEM_DEVICE_IPC_RUNNING:
+		/* A modem booted by the host sets up the IPC for its boot
+		 * loader and keeps it. There is nothing left to wait for.
+		 */
+		ipc_imem_hrtimer_stop(&ipc_imem->startup_timer);
+		break;
+
+	default:
+		break;
 	}
 
 	return 0;
@@ -565,9 +559,9 @@ static enum hrtimer_restart ipc_imem_startup_timer_cb(struct hrtimer *hr_timer)
 	if (test_bit(0, &ipc_imem->pcie->suspend))
 		return HRTIMER_NORESTART;
 
-	if (ktime_to_ns(ipc_imem->hrtimer_period)) {
+	if (ktime_to_ns(ipc_imem->startup_timer_period)) {
 		hrtimer_forward_now(&ipc_imem->startup_timer,
-				    ipc_imem->hrtimer_period);
+				    ipc_imem->startup_timer_period);
 		result = HRTIMER_RESTART;
 	}
 
@@ -703,7 +697,6 @@ static void ipc_imem_run_state_worker(struct work_struct *instance)
 
 err_ipc_mux_deinit:
 	ipc_mux_deinit(ipc_imem->mux);
-	ipc_imem->mux = NULL;
 err_out:
 	ipc_uevent_send(ipc_imem->dev, UEVENT_CD_READY_LINK_DOWN);
 }
@@ -716,8 +709,12 @@ static void ipc_imem_handle_irq(struct iosm_imem *ipc_imem, int irq)
 	bool ul_pending = false;
 	int i;
 
+	/* Clear the flag before looking at the shared memory. Otherwise an
+	 * update could be missed here while its interrupt still finds the flag
+	 * set and is dropped.
+	 */
 	if (irq != IMEM_IRQ_DONT_CARE)
-		ipc_imem->ev_irq_pending[irq] = false;
+		smp_store_mb(ipc_imem->ev_irq_pending[irq], false);
 
 	/* Get the internal phase. */
 	old_phase = ipc_imem->phase;
@@ -832,14 +829,10 @@ static void ipc_imem_handle_irq(struct iosm_imem *ipc_imem, int irq)
 	ul_pending |= ipc_imem_ul_write_td(ipc_imem);
 
 	/* if UL data is pending restart TD update timer */
-	if (ul_pending) {
-		ipc_imem->hrtimer_period =
-		ktime_set(0, TD_UPDATE_DEFAULT_TIMEOUT_USEC * 1000ULL);
-		if (!hrtimer_active(&ipc_imem->tdupdate_timer))
-			hrtimer_start(&ipc_imem->tdupdate_timer,
-				      ipc_imem->hrtimer_period,
-				      HRTIMER_MODE_REL);
-	}
+	if (ul_pending && !hrtimer_active(&ipc_imem->tdupdate_timer))
+		hrtimer_start(&ipc_imem->tdupdate_timer,
+			      us_to_ktime(TD_UPDATE_DEFAULT_TIMEOUT_USEC),
+			      HRTIMER_MODE_REL);
 
 	/* If CP has executed the transition
 	 * from IPC_INIT to IPC_RUNNING in the PSI
@@ -866,14 +859,10 @@ static void ipc_imem_handle_irq(struct iosm_imem *ipc_imem, int irq)
 	/* Reset the expected CP state. */
 	ipc_imem->ipc_requested_state = IPC_MEM_DEVICE_IPC_DONT_CARE;
 
-	if (retry_allocation) {
-		ipc_imem->hrtimer_period =
-		ktime_set(0, IPC_TD_ALLOC_TIMER_PERIOD_MS * 1000 * 1000ULL);
-		if (!hrtimer_active(&ipc_imem->td_alloc_timer))
-			hrtimer_start(&ipc_imem->td_alloc_timer,
-				      ipc_imem->hrtimer_period,
-				      HRTIMER_MODE_REL);
-	}
+	if (retry_allocation && !hrtimer_active(&ipc_imem->td_alloc_timer))
+		hrtimer_start(&ipc_imem->td_alloc_timer,
+			      ms_to_ktime(IPC_TD_ALLOC_TIMER_PERIOD_MS),
+			      HRTIMER_MODE_REL);
 }
 
 /* Callback by tasklet for handling interrupt events. */
@@ -955,10 +944,15 @@ static bool ipc_imem_pipe_open(struct iosm_imem *ipc_imem,
 	};
 
 	if (ipc_protocol_msg_send(ipc_imem->ipc_protocol,
-				  IPC_MSG_PREP_PIPE_OPEN, &prep_args) == 0)
-		pipe->is_open = true;
+				  IPC_MSG_PREP_PIPE_OPEN, &prep_args)) {
+		/* Free the empty ring which was prepared for the message. */
+		ipc_protocol_pipe_cleanup(ipc_imem->ipc_protocol, pipe);
+		return false;
+	}
 
-	return pipe->is_open;
+	pipe->is_open = true;
+
+	return true;
 }
 
 /* Allocates the TDs for the given pipe along with firing HP update DB. */
@@ -1040,8 +1034,10 @@ void ipc_imem_pipe_close(struct iosm_imem *ipc_imem, struct ipc_pipe *pipe)
 	union ipc_msg_prep_args prep_args = { .pipe_close.pipe = pipe };
 
 	pipe->is_open = false;
-	ipc_protocol_msg_send(ipc_imem->ipc_protocol, IPC_MSG_PREP_PIPE_CLOSE,
-			      &prep_args);
+	/* The tasklet has left the pipe when it sends the message. */
+	if (ipc_protocol_msg_send(ipc_imem->ipc_protocol,
+				  IPC_MSG_PREP_PIPE_CLOSE, &prep_args) == -ENODEV)
+		ipc_task_sync(ipc_imem->ipc_task);
 
 	ipc_imem_pipe_cleanup(ipc_imem, pipe);
 }
@@ -1071,10 +1067,9 @@ void ipc_imem_channel_close(struct iosm_imem *ipc_imem, int channel_id)
 	if (ipc_imem->phase == IPC_P_RUN) {
 		ipc_imem_pipe_close(ipc_imem, &channel->ul_pipe);
 		ipc_imem_pipe_close(ipc_imem, &channel->dl_pipe);
+	} else {
+		ipc_imem_channel_release(ipc_imem, channel);
 	}
-
-	ipc_imem_pipe_cleanup(ipc_imem, &channel->ul_pipe);
-	ipc_imem_pipe_cleanup(ipc_imem, &channel->dl_pipe);
 
 channel_free:
 	ipc_imem_channel_free(channel);
@@ -1150,7 +1145,7 @@ void ipc_imem_pm_quiesce(struct iosm_imem *ipc_imem)
 			synchronize_irq(pdev->irq + i);
 	}
 
-	tasklet_disable(ipc_imem->ipc_task->ipc_tasklet);
+	ipc_task_pause(ipc_imem->ipc_task);
 
 	ipc_imem->startup_timer_suspended =
 		hrtimer_cancel(&ipc_imem->startup_timer) != 0 ||
@@ -1163,14 +1158,14 @@ void ipc_imem_pm_quiesce(struct iosm_imem *ipc_imem)
 
 void ipc_imem_pm_unquiesce(struct iosm_imem *ipc_imem, bool present)
 {
-	tasklet_enable(ipc_imem->ipc_task->ipc_tasklet);
+	ipc_task_resume(ipc_imem->ipc_task);
 
 	if (present && ipc_imem->startup_timer_suspended) {
 		ipc_imem->startup_timer_suspended = false;
 		if (ipc_imem->phase == IPC_P_ROM &&
 		    !hrtimer_active(&ipc_imem->startup_timer))
 			hrtimer_start(&ipc_imem->startup_timer,
-				      ipc_imem->hrtimer_period,
+				      ipc_imem->startup_timer_period,
 				      HRTIMER_MODE_REL);
 	}
 }
@@ -1321,6 +1316,17 @@ void ipc_imem_pipe_cleanup(struct iosm_imem *ipc_imem, struct ipc_pipe *pipe)
 	ipc_protocol_pipe_cleanup(ipc_imem->ipc_protocol, pipe);
 }
 
+void ipc_imem_channel_release(struct iosm_imem *ipc_imem,
+			      struct ipc_mem_channel *channel)
+{
+	channel->ul_pipe.is_open = false;
+	channel->dl_pipe.is_open = false;
+	ipc_task_sync(ipc_imem->ipc_task);
+
+	ipc_imem_pipe_cleanup(ipc_imem, &channel->ul_pipe);
+	ipc_imem_pipe_cleanup(ipc_imem, &channel->dl_pipe);
+}
+
 /* Send IPC protocol uninit to the modem when Link is active. */
 static void ipc_imem_device_ipc_uninit(struct iosm_imem *ipc_imem)
 {
@@ -1352,32 +1358,84 @@ static void ipc_imem_device_ipc_uninit(struct iosm_imem *ipc_imem)
 	}
 }
 
+/* Ignore the modem from here on. The tasklet updates the phase, too. */
+static void ipc_imem_set_off_req(struct iosm_imem *ipc_imem)
+{
+	ipc_task_pause(ipc_imem->ipc_task);
+	ipc_imem->phase = IPC_P_OFF_REQ;
+	ipc_task_resume(ipc_imem->ipc_task);
+}
+
+/* Remove the ports and network interfaces of the running modem. */
+static void ipc_imem_remove_interfaces(struct iosm_imem *ipc_imem)
+{
+	if (!test_and_clear_bit(FULLY_FUNCTIONAL, &ipc_imem->flag))
+		return;
+
+	ipc_debugfs_deinit(ipc_imem);
+	ipc_wwan_deinit(ipc_imem->wwan);
+	ipc_mux_deinit(ipc_imem->mux);
+	ipc_port_deinit(ipc_imem->ipc_port);
+}
+
+static void ipc_imem_lost_worker(struct work_struct *instance)
+{
+	struct iosm_imem *ipc_imem =
+		container_of(instance, struct iosm_imem, lost_worker);
+
+	/* It may be adding the interfaces right now. */
+	disable_work_sync(&ipc_imem->run_state_worker);
+
+	dev_err(ipc_imem->dev,
+		"modem does not respond any more, removing its interfaces\n");
+
+	ipc_imem_set_off_req(ipc_imem);
+	ipc_uevent_send(ipc_imem->dev, UEVENT_MDM_NOT_READY);
+	ipc_imem_remove_interfaces(ipc_imem);
+}
+
+void ipc_imem_modem_lost(struct iosm_imem *ipc_imem)
+{
+	schedule_work(&ipc_imem->lost_worker);
+}
+
 void ipc_imem_cleanup(struct iosm_imem *ipc_imem)
 {
-	ipc_imem->phase = IPC_P_OFF_REQ;
+	/* No interface may be added from here on. */
+	disable_work_sync(&ipc_imem->lost_worker);
+	disable_work_sync(&ipc_imem->run_state_worker);
+
+	/* Do not wait for answers of a modem which is gone. */
+	if (!ipc_pcie_check_data_link_active(ipc_imem->pcie))
+		ipc_imem_set_off_req(ipc_imem);
 
 	/* forward MDM_NOT_READY to listeners */
 	ipc_uevent_send(ipc_imem->dev, UEVENT_MDM_NOT_READY);
 
-	hrtimer_cancel(&ipc_imem->td_alloc_timer);
-	hrtimer_cancel(&ipc_imem->tdupdate_timer);
-	hrtimer_cancel(&ipc_imem->fast_update_timer);
-	hrtimer_cancel(&ipc_imem->startup_timer);
+	/* CP closes its sessions and pipes here, and does not use their
+	 * buffers any more. Its answers have to be processed for that.
+	 */
+	ipc_imem_remove_interfaces(ipc_imem);
 
-	/* cancel the workqueue */
-	cancel_work_sync(&ipc_imem->run_state_worker);
-
-	if (test_and_clear_bit(FULLY_FUNCTIONAL, &ipc_imem->flag)) {
-		ipc_mux_deinit(ipc_imem->mux);
-		ipc_debugfs_deinit(ipc_imem);
-		ipc_wwan_deinit(ipc_imem->wwan);
-		ipc_port_deinit(ipc_imem->ipc_port);
-	}
+	ipc_imem_set_off_req(ipc_imem);
 
 	if (test_and_clear_bit(IOSM_DEVLINK_INIT, &ipc_imem->flag))
 		ipc_devlink_deinit(ipc_imem->ipc_devlink);
 
+	/* Stop the tasklet before the timers, because it starts them. */
+	ipc_task_pause(ipc_imem->ipc_task);
+	hrtimer_cancel(&ipc_imem->startup_timer);
+	hrtimer_cancel(&ipc_imem->tdupdate_timer);
+	hrtimer_cancel(&ipc_imem->fast_update_timer);
+	hrtimer_cancel(&ipc_imem->td_alloc_timer);
+	hrtimer_cancel(&ipc_imem->adb_timer);
+
 	ipc_imem_device_ipc_uninit(ipc_imem);
+
+	/* The interrupt handler uses the task queue, and CP the memory. */
+	ipc_release_irq(ipc_imem->pcie);
+	pci_clear_master(ipc_imem->pcie->pci);
+
 	ipc_imem_channel_reset(ipc_imem);
 
 	ipc_protocol_deinit(ipc_imem->ipc_protocol);
@@ -1412,11 +1470,11 @@ static int ipc_imem_config(struct iosm_imem *ipc_imem)
 	/* Either CP shall be in the power off or power on phase. */
 	switch (phase) {
 	case IPC_P_ROM:
-		ipc_imem->hrtimer_period = ktime_set(0, 1000 * 1000 * 1000ULL);
+		ipc_imem->startup_timer_period = ms_to_ktime(1000);
 		/* poll execution stage (for delayed start, e.g. NAND) */
 		if (!hrtimer_active(&ipc_imem->startup_timer))
 			hrtimer_start(&ipc_imem->startup_timer,
-				      ipc_imem->hrtimer_period,
+				      ipc_imem->startup_timer_period,
 				      HRTIMER_MODE_REL);
 		return 0;
 
@@ -1495,6 +1553,7 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
 	ipc_imem->ipc_task->dev = ipc_imem->dev;
 
 	INIT_WORK(&ipc_imem->run_state_worker, ipc_imem_run_state_worker);
+	INIT_WORK(&ipc_imem->lost_worker, ipc_imem_lost_worker);
 
 	ipc_imem->ipc_protocol = ipc_protocol_init(ipc_imem);
 
@@ -1563,11 +1622,13 @@ mmio_init_fail:
 void ipc_imem_irq_process(struct iosm_imem *ipc_imem, int irq)
 {
 	/* Debounce IPC_EV_IRQ. */
-	if (ipc_imem && !ipc_imem->ev_irq_pending[irq]) {
-		ipc_imem->ev_irq_pending[irq] = true;
-		ipc_task_queue_send_task(ipc_imem, ipc_imem_tq_irq_cb, irq,
-					 NULL, 0, false);
-	}
+	if (!ipc_imem || READ_ONCE(ipc_imem->ev_irq_pending[irq]))
+		return;
+
+	WRITE_ONCE(ipc_imem->ev_irq_pending[irq], true);
+	if (ipc_task_queue_send_task(ipc_imem, ipc_imem_tq_irq_cb, irq, NULL, 0,
+				     false))
+		WRITE_ONCE(ipc_imem->ev_irq_pending[irq], false);
 }
 
 void ipc_imem_td_update_timer_suspend(struct iosm_imem *ipc_imem, bool suspend)

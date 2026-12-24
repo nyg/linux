@@ -14,42 +14,35 @@ static void ipc_task_queue_handler(unsigned long data)
 	struct ipc_task_queue *ipc_task = (struct ipc_task_queue *)data;
 	unsigned int q_rpos = ipc_task->q_rpos;
 
-	/* Loop over the input queue contents. */
-	while (q_rpos != ipc_task->q_wpos) {
+	/* Loop over the input queue contents. The acquire pairs with the
+	 * release in ipc_task_queue_add_task() and makes sure that the element
+	 * is read after the write position which covers it.
+	 */
+	while (!READ_ONCE(ipc_task->paused) &&
+	       q_rpos != smp_load_acquire(&ipc_task->q_wpos)) {
 		/* Get the current first queue element. */
 		struct ipc_task_queue_args *args = &ipc_task->args[q_rpos];
+		int response;
 
 		/* Process the input message. */
-		if (args->func)
-			args->response = args->func(args->ipc_imem, args->arg,
-						    args->msg, args->size);
+		response = args->func(args->ipc_imem, args->arg, args->msg,
+				      args->size);
 
-		/* Signal completion for synchronous calls */
-		if (args->completion)
-			complete(args->completion);
+		/* Hand over the result for synchronous calls. The caller owns
+		 * the object again as soon as it is completed.
+		 */
+		if (args->result) {
+			args->result->response = response;
+			complete(&args->result->done);
+		}
 
 		/* Free message if copy was allocated. */
 		if (args->is_copy)
 			kfree(args->msg);
 
-		/* Set invalid queue element. Technically
-		 * spin_lock_irqsave is not required here as
-		 * the array element has been processed already
-		 * so we can assume that immediately after processing
-		 * ipc_task element, queue will not rotate again to
-		 * ipc_task same element within such short time.
-		 */
-		args->completion = NULL;
-		args->func = NULL;
-		args->msg = NULL;
-		args->size = 0;
-		args->is_copy = false;
-
-		/* calculate the new read ptr and update the volatile read
-		 * ptr
-		 */
 		q_rpos = (q_rpos + 1) % IPC_THREAD_QUEUE_SIZE;
-		ipc_task->q_rpos = q_rpos;
+		/* Release the element, it can be reused from here on. */
+		smp_store_release(&ipc_task->q_rpos, q_rpos);
 	}
 }
 
@@ -61,8 +54,8 @@ static void ipc_task_queue_cleanup(struct ipc_task_queue *ipc_task)
 	while (q_rpos != ipc_task->q_wpos) {
 		struct ipc_task_queue_args *args = &ipc_task->args[q_rpos];
 
-		if (args->completion)
-			complete(args->completion);
+		if (args->result)
+			complete(&args->result->done);
 
 		if (args->is_copy)
 			kfree(args->msg);
@@ -82,12 +75,12 @@ ipc_task_queue_add_task(struct iosm_imem *ipc_imem,
 {
 	struct tasklet_struct *ipc_tasklet = ipc_imem->ipc_task->ipc_tasklet;
 	struct ipc_task_queue *ipc_task = &ipc_imem->ipc_task->ipc_queue;
-	struct completion completion;
+	struct ipc_task_queue_result result = { .response = -EIO };
 	unsigned int pos, nextpos;
 	unsigned long flags;
-	int result = -EIO;
+	bool queued = false;
 
-	init_completion(&completion);
+	init_completion(&result.done);
 
 	/* tasklet send may be called from both interrupt or thread
 	 * context, therefore protect queue operation by spinlock
@@ -97,8 +90,10 @@ ipc_task_queue_add_task(struct iosm_imem *ipc_imem,
 	pos = ipc_task->q_wpos;
 	nextpos = (pos + 1) % IPC_THREAD_QUEUE_SIZE;
 
-	/* Get next queue position. */
-	if (nextpos != ipc_task->q_rpos) {
+	/* Get next queue position. The acquire pairs with the release in
+	 * ipc_task_queue_handler().
+	 */
+	if (nextpos != smp_load_acquire(&ipc_task->q_rpos)) {
 		/* Get the reference to the queue element and save the passed
 		 * values.
 		 */
@@ -108,33 +103,31 @@ ipc_task_queue_add_task(struct iosm_imem *ipc_imem,
 		ipc_task->args[pos].ipc_imem = ipc_imem;
 		ipc_task->args[pos].size = size;
 		ipc_task->args[pos].is_copy = is_copy;
-		ipc_task->args[pos].completion = wait ? &completion : NULL;
-		ipc_task->args[pos].response = -1;
+		ipc_task->args[pos].result = wait ? &result : NULL;
 
-		/* apply write barrier so that ipc_task->q_rpos elements
-		 * are updated before ipc_task->q_wpos is being updated.
-		 */
-		smp_wmb();
+		/* Publish the element before the write position covers it. */
+		smp_store_release(&ipc_task->q_wpos, nextpos);
+		queued = true;
 
-		/* Update the status of the free queue space. */
-		ipc_task->q_wpos = nextpos;
-		result = 0;
+		if (!ipc_task->paused)
+			tasklet_schedule(ipc_tasklet);
 	}
 
 	spin_unlock_irqrestore(&ipc_task->q_lock, flags);
 
-	if (result == 0) {
-		tasklet_schedule(ipc_tasklet);
-
-		if (wait) {
-			wait_for_completion(&completion);
-			result = ipc_task->args[pos].response;
-		}
-	} else {
+	if (!queued) {
 		dev_err(ipc_imem->ipc_task->dev, "queue is full");
+		if (is_copy)
+			kfree(msg);
+		return -EIO;
 	}
 
-	return result;
+	if (!wait)
+		return 0;
+
+	wait_for_completion(&result.done);
+
+	return result.response;
 }
 
 int ipc_task_queue_send_task(struct iosm_imem *imem,
@@ -156,13 +149,10 @@ int ipc_task_queue_send_task(struct iosm_imem *imem,
 
 	ret = ipc_task_queue_add_task(imem, arg, copy, func,
 				      size, is_copy, wait);
-	if (ret < 0) {
+	if (ret < 0)
 		dev_err(imem->ipc_task->dev,
 			"add task failed for %ps %d, %p, %zu, %d", func, arg,
 			copy, size, is_copy);
-		if (is_copy)
-			kfree(copy);
-	}
 
 out:
 	return ret;
@@ -185,6 +175,34 @@ int ipc_task_init(struct ipc_task *ipc_task)
 	tasklet_init(ipc_task->ipc_tasklet, ipc_task_queue_handler,
 		     (unsigned long)ipc_queue);
 	return 0;
+}
+
+void ipc_task_sync(struct ipc_task *ipc_task)
+{
+	tasklet_disable(ipc_task->ipc_tasklet);
+	tasklet_enable(ipc_task->ipc_tasklet);
+}
+
+void ipc_task_pause(struct ipc_task *ipc_task)
+{
+	struct ipc_task_queue *ipc_queue = &ipc_task->ipc_queue;
+
+	spin_lock_irq(&ipc_queue->q_lock);
+	WRITE_ONCE(ipc_queue->paused, ipc_queue->paused + 1);
+	spin_unlock_irq(&ipc_queue->q_lock);
+
+	tasklet_kill(ipc_task->ipc_tasklet);
+}
+
+void ipc_task_resume(struct ipc_task *ipc_task)
+{
+	struct ipc_task_queue *ipc_queue = &ipc_task->ipc_queue;
+
+	spin_lock_irq(&ipc_queue->q_lock);
+	WRITE_ONCE(ipc_queue->paused, ipc_queue->paused - 1);
+	if (!ipc_queue->paused)
+		tasklet_schedule(ipc_task->ipc_tasklet);
+	spin_unlock_irq(&ipc_queue->q_lock);
 }
 
 void ipc_task_deinit(struct ipc_task *ipc_task)

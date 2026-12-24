@@ -50,6 +50,9 @@
 	 * AOP pads 9 (SDA) and 10 (SCL), powered through pad 25. A press
 	 * raises CIN7 and CIN9 by a few hundred counts each. A finger resting
 	 * on the button stays under 150 in total.
+	 *
+	 * The bus is the AOP's: its firmware drives the bottom speaker's and
+	 * the Taptic Engine's amplifiers on it.
 	 */
 	home_vdd: regulator-home-vdd {
 		compatible = "regulator-fixed";
@@ -59,10 +62,13 @@
 	};
 
 	i2c-home {
-		compatible = "i2c-gpio";
+		compatible = "apple,t8010-aop-i2c";
 		sda-gpios = <&pinctrl_aop 9 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 		scl-gpios = <&pinctrl_aop 10 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
-		i2c-gpio,delay-us = <5>;
+		pinctrl-0 = <&aop_i2c_pins>;
+		pinctrl-1 = <&aop_i2c_gpio_pins>;
+		pinctrl-names = "default", "gpio";
+		apple,spuapp = <&aop_spuapp>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 
@@ -354,6 +360,17 @@
  */
 &pinctrl_aop {
 	apple,irq-group = <5>;
+
+	/* The amplifiers' and the Home button's bus, SDA and SCL */
+	aop_i2c_pins: aop-i2c-pins {
+		pinmux = <APPLE_PINMUX(9, 1)>,
+			 <APPLE_PINMUX(10, 1)>;
+	};
+
+	aop_i2c_gpio_pins: aop-i2c-gpio-pins {
+		pinmux = <APPLE_PINMUX(9, 0)>,
+			 <APPLE_PINMUX(10, 0)>;
+	};
 };
 
 &bluetooth {

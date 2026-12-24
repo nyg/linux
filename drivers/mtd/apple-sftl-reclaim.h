@@ -22,6 +22,13 @@
  */
 #define APPLE_SFTL_N42_VFL_FIRST 1054U
 #define APPLE_SFTL_16GB_STRIDE 4096U
+/* The iPhone 5 (N41) 16 GB package: 2088 blocks of 128 pages on four lanes,
+ * so 2048-slot superblocks; its VFL header says 2079 superblocks, below the
+ * VFL in blocks 2086 and 2087 (read-only SLC capture, 2026-12-20).
+ */
+#define APPLE_SFTL_N41_SUBBLOCKS 2079U
+#define APPLE_SFTL_N41_VFL_FIRST 2086U
+#define APPLE_SFTL_N41_STRIDE 2048U
 #define APPLE_SFTL_16GB_LOGICAL_PAGES 3906266U
 #define APPLE_SFTL_16GB_MAP_BATCH 16U
 #define APPLE_SFTL_16GB_MAP_MIN 32U

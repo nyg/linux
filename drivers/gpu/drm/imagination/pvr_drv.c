@@ -605,6 +605,40 @@ copy_out:
 }
 
 /**
+ * pvr_dev_query_caps_get()
+ * @args: [IN] Device query arguments containing a pointer to a userspace
+ *        struct drm_pvr_dev_query_caps.
+ *
+ * If the query object pointer is NULL, the size field is updated with the
+ * expected size of the query object.
+ *
+ * Returns:
+ *  * 0 on success, or if size is requested using a NULL pointer, or
+ *  * -%E2BIG if the indicated length of the allocation is less than is
+ *    required to contain the copied data, or
+ *  * -%EFAULT if local memory could not be copied to userspace.
+ */
+static int
+pvr_dev_query_caps_get(struct drm_pvr_ioctl_dev_query_args *args)
+{
+	struct drm_pvr_dev_query_caps caps = { .caps = DRM_PVR_CAP_JOB_BOS };
+	int err;
+
+	if (!args->pointer) {
+		args->size = sizeof(struct drm_pvr_dev_query_caps);
+		return 0;
+	}
+
+	err = PVR_UOBJ_SET(args->pointer, args->size, caps);
+	if (err < 0)
+		return err;
+
+	if (args->size > sizeof(caps))
+		args->size = sizeof(caps);
+	return 0;
+}
+
+/**
  * pvr_ioctl_dev_query() - IOCTL to copy information about a device
  * @drm_dev: [IN] DRM device.
  * @raw_args: [IN/OUT] Arguments passed to this IOCTL. This must be of type
@@ -659,6 +693,10 @@ pvr_ioctl_dev_query(struct drm_device *drm_dev, void *raw_args,
 
 	case DRM_PVR_DEV_QUERY_STATIC_DATA_AREAS_GET:
 		ret = pvr_static_data_areas_get(pvr_dev, args);
+		break;
+
+	case DRM_PVR_DEV_QUERY_CAPS_GET:
+		ret = pvr_dev_query_caps_get(args);
 		break;
 	}
 
@@ -1001,7 +1039,8 @@ pvr_ioctl_destroy_vm_context(struct drm_device *drm_dev, void *raw_args,
  *
  * Return:
  *  * 0 on success,
- *  * -%EINVAL if &drm_pvr_ioctl_vm_op_map_args.flags is not zero,
+ *  * -%EINVAL if &drm_pvr_ioctl_vm_op_map_args.flags has a flag outside
+ *    %DRM_PVR_VM_MAP_FLAGS_MASK,
  *  * -%EINVAL if the bounds specified by &drm_pvr_ioctl_vm_op_map_args.offset
  *    and &drm_pvr_ioctl_vm_op_map_args.size are not valid or do not fall
  *    within the buffer object specified by
@@ -1038,7 +1077,7 @@ pvr_ioctl_vm_map(struct drm_device *drm_dev, void *raw_args,
 		goto err_drm_dev_exit;
 	}
 
-	if (args->flags != 0 ||
+	if ((args->flags & ~DRM_PVR_VM_MAP_FLAGS_MASK) ||
 	    check_add_overflow(args->offset, args->size, &offset_plus_size) ||
 	    !pvr_find_heap_containing(pvr_dev, args->device_addr, args->size)) {
 		err = -EINVAL;
@@ -1069,8 +1108,12 @@ pvr_ioctl_vm_map(struct drm_device *drm_dev, void *raw_args,
 		goto err_put_pvr_object;
 	}
 
-	err = pvr_vm_map(vm_ctx, pvr_obj, args->offset,
-			 args->device_addr, args->size);
+	if (args->flags & DRM_PVR_VM_MAP_LISTED)
+		err = pvr_vm_map_listed(vm_ctx, pvr_obj, args->offset,
+					args->device_addr, args->size);
+	else
+		err = pvr_vm_map(vm_ctx, pvr_obj, args->offset,
+				 args->device_addr, args->size);
 	if (err)
 		goto err_put_pvr_object;
 

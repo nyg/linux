@@ -102,7 +102,8 @@ properties:
   strobe-gpios:
     maxItems: 1
     description: the flash's supply enable, on the boards that have a flash
-      (the iPhones and iPad Pro 2 models) only; the torch exists only with it
+      (the iPhones and iPad Pro 2 models) only; the torch exists only with
+      it, except on the A11, whose firmware needs no GPIO for the flash
 
   apple,platform-id:
     $ref: /schemas/types.yaml#/definitions/uint32

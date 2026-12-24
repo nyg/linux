@@ -51,6 +51,12 @@ struct ipc_chnl_cfg;
  */
 #define IPC_TD_ALLOC_TIMER_PERIOD_MS 100
 
+/* Time for user space to process downlink data before the system may sleep
+ * again.
+ * unit : milliseconds
+ */
+#define IPC_DL_WAKEUP_MS 500
+
 /* Host sleep target is host */
 #define IPC_HOST_SLEEP_HOST 0
 
@@ -302,7 +308,7 @@ enum ipc_phase {
  * @ipc_status:			local ipc_status
  * @nr_of_channels:		number of configured channels
  * @startup_timer:		startup timer for NAND support.
- * @hrtimer_period:		Hr timer period
+ * @startup_timer_period:	Period of the startup timer
  * @tdupdate_timer:		Delay the TD update doorbell.
  * @fast_update_timer:		forced head pointer update delay timer.
  * @td_alloc_timer:		Timer for DL pipe TD allocation retry
@@ -324,6 +330,8 @@ enum ipc_phase {
  * @run_state_worker:		Pointer to worker component for device
  *				setup operations to be called when modem
  *				reaches RUN state
+ * @lost_worker:		Removes the interfaces of a modem which does not
+ *				respond any more
  * @ev_irq_pending:		0 means inform the IPC tasklet to
  *				process the irq actions.
  * @flag:			Flag to monitor the state of driver
@@ -353,7 +361,7 @@ struct iosm_imem {
 	u32 ipc_status;
 	u32 nr_of_channels;
 	struct hrtimer startup_timer;
-	ktime_t hrtimer_period;
+	ktime_t startup_timer_period;
 	struct hrtimer tdupdate_timer;
 	struct hrtimer fast_update_timer;
 	struct hrtimer td_alloc_timer;
@@ -370,6 +378,7 @@ struct iosm_imem {
 	int device_sleep;
 	bool boot_sleep_queued;
 	struct work_struct run_state_worker;
+	struct work_struct lost_worker;
 	u8 ev_irq_pending[IPC_IRQ_VECTORS];
 	unsigned long flag;
 	u8 td_update_timer_suspended:1,
@@ -429,6 +438,15 @@ void ipc_imem_pm_quiesce(struct iosm_imem *ipc_imem);
  * @present:	True when PCIe device is accessible after resume
  */
 void ipc_imem_pm_unquiesce(struct iosm_imem *ipc_imem, bool present);
+
+/**
+ * ipc_imem_modem_lost - Remove the interfaces, because CP does not respond.
+ * @ipc_imem:	Pointer to imem data-struct
+ *
+ * Users of the ports see a hangup. The interfaces return when the driver is
+ * bound to the modem again.
+ */
+void ipc_imem_modem_lost(struct iosm_imem *ipc_imem);
 
 /**
  * ipc_imem_cleanup -	Inform CP and free the shared memory resources.
@@ -540,6 +558,14 @@ void ipc_imem_hrtimer_stop(struct hrtimer *hr_timer);
  * @pipe:	Pipe to cleaned up
  */
 void ipc_imem_pipe_cleanup(struct iosm_imem *ipc_imem, struct ipc_pipe *pipe);
+
+/**
+ * ipc_imem_channel_release - Free the pipes of a channel without telling CP.
+ * @ipc_imem:	Pointer to imem data-struct
+ * @channel:	Channel to release
+ */
+void ipc_imem_channel_release(struct iosm_imem *ipc_imem,
+			      struct ipc_mem_channel *channel);
 
 /**
  * ipc_imem_pipe_close - Send msg to device to close pipe

@@ -13,6 +13,7 @@
 	/* m1n1 fills the Bluetooth and Wi-Fi addresses in through these. */
 	aliases {
 		bluetooth0 = &bluetooth;
+		sound0 = &audio;
 		wifi0 = &wifi;
 	};
 
@@ -148,6 +149,18 @@
 			apple,enable-reg = <0xdc>;
 			apple,wled-enables = <0x3f>;
 		};
+
+		/*
+		 * D2018 USB charger: input current limit at 0x42 (iOS 10.2.1's
+		 * AppleD2018PMUPowerSource), VBUS online at 0x0b bit 6, ceiling
+		 * 2400 mA per ADT /charger usb-input-limit-max 0x960.  No data
+		 * monitor: the D2018's ADC channel for it is not known.
+		 */
+		charger@42 {
+			compatible = "apple,pmu-d2018-charger";
+			reg = <0x42>;
+			input-current-limit-microamp = <2400000>;
+		};
 	};
 };
 
@@ -211,6 +224,39 @@
 &audio {
 	apple,speaker-amps = <&spk_left>, <&spk_right>;
 	status = "okay";
+};
+
+&i2s0_ps {
+	status = "okay";
+};
+
+&audio_mic {
+	apple,audio-codec = <&codec>;
+	status = "okay";
+};
+
+/*
+ * Audio codec: ADT /arm-io/spi1/audio-codec, "audio-control,cs42l81", on
+ * SPI1 chip select 0 (function-spi_cs0 = port 0x0d pin 7 = GPIO 111).
+ * The control port runs at 100 kHz; the codec's MCLK is the audio_mic
+ * node's 12 MHz NCO 0 output on switch pin 0.  Capture uses I2S0.
+ */
+&spi1_ps {
+	status = "okay";
+};
+
+&spi1 {
+	cs-gpios = <&gpio 111 0>;
+	status = "okay";
+
+	codec: audio-codec@0 {
+		compatible = "cirrus,cs42l81";
+		reg = <0>;
+		spi-max-frequency = <100000>;
+		clocks = <&audio_mic>;
+		clock-names = "mclk";
+		#sound-dai-cells = <0>;
+	};
 };
 
 &i2c1 {

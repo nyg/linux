@@ -23,14 +23,23 @@ static int ipc_mux_tq_cmd_send(struct iosm_imem *ipc_imem, int arg, void *msg,
 	return 0;
 }
 
-static int ipc_mux_acb_send(struct iosm_mux *ipc_mux, bool blocking)
+static int ipc_mux_acb_send(struct iosm_mux *ipc_mux, struct mux_acb *acb,
+			    bool blocking)
 {
 	struct completion *completion = &ipc_mux->channel->ul_sem;
-	int ret = ipc_task_queue_send_task(ipc_mux->imem, ipc_mux_tq_cmd_send,
-					   0, &ipc_mux->acb,
-					   sizeof(ipc_mux->acb), false);
+	int ret;
+
+	/* The response may arrive before the task queue returns. */
+	if (blocking) {
+		ipc_mux->acb.got_response = MUX_CMD_INVALID;
+		reinit_completion(completion);
+	}
+
+	ret = ipc_task_queue_send_task(ipc_mux->imem, ipc_mux_tq_cmd_send, 0,
+				       acb, sizeof(*acb), false);
 	if (ret) {
 		dev_err(ipc_mux->dev, "unable to send mux command");
+		ipc_pcie_kfree_skb(ipc_mux->pcie, acb->skb);
 		return ret;
 	}
 
@@ -40,11 +49,8 @@ static int ipc_mux_acb_send(struct iosm_mux *ipc_mux, bool blocking)
 	if (blocking) {
 		u32 wait_time_milliseconds = IPC_MUX_CMD_RUN_DEFAULT_TIMEOUT;
 
-		reinit_completion(completion);
-
-		if (wait_for_completion_interruptible_timeout
-		   (completion, msecs_to_jiffies(wait_time_milliseconds)) ==
-		   0) {
+		if (!wait_for_completion_timeout
+		   (completion, msecs_to_jiffies(wait_time_milliseconds))) {
 			dev_err(ipc_mux->dev, "ch[%d] timeout",
 				ipc_mux->channel_id);
 			ipc_uevent_send(ipc_mux->imem->dev, UEVENT_MDM_TIMEOUT);
@@ -56,9 +62,8 @@ static int ipc_mux_acb_send(struct iosm_mux *ipc_mux, bool blocking)
 }
 
 /* Initialize the command header. */
-static void ipc_mux_acb_init(struct iosm_mux *ipc_mux)
+static void ipc_mux_acb_init(struct iosm_mux *ipc_mux, struct mux_acb *acb)
 {
-	struct mux_acb *acb = &ipc_mux->acb;
 	struct mux_acbh *header;
 
 	header = (struct mux_acbh *)(acb->skb)->data;
@@ -70,13 +75,12 @@ static void ipc_mux_acb_init(struct iosm_mux *ipc_mux)
 
 /* Add a command to the ACB. */
 static struct mux_cmdh *ipc_mux_acb_add_cmd(struct iosm_mux *ipc_mux, u32 cmd,
-					    void *param, u32 param_size)
+					    struct mux_acb *acb, void *param,
+					    u32 param_size)
 {
 	struct mux_acbh *header;
 	struct mux_cmdh *cmdh;
-	struct mux_acb *acb;
 
-	acb = &ipc_mux->acb;
 	header = (struct mux_acbh *)(acb->skb)->data;
 	cmdh = (struct mux_cmdh *)
 		((acb->skb)->data + le32_to_cpu(header->block_length));
@@ -123,9 +127,8 @@ static struct mux_lite_cmdh *ipc_mux_lite_add_cmd(struct iosm_mux *ipc_mux,
 	return cmdh;
 }
 
-static int ipc_mux_acb_alloc(struct iosm_mux *ipc_mux)
+static int ipc_mux_acb_alloc(struct iosm_mux *ipc_mux, struct mux_acb *acb)
 {
-	struct mux_acb *acb = &ipc_mux->acb;
 	struct sk_buff *skb;
 	dma_addr_t mapping;
 
@@ -147,17 +150,23 @@ int ipc_mux_dl_acb_send_cmds(struct iosm_mux *ipc_mux, u32 cmd_type, u8 if_id,
 			     u32 transaction_id, union mux_cmd_param *param,
 			     size_t res_size, bool blocking, bool respond)
 {
-	struct mux_acb *acb = &ipc_mux->acb;
+	/* The tasklet acknowledges commands of CP while a process opens or
+	 * closes a session. Only the response is shared, in ipc_mux->acb.
+	 */
+	struct mux_acb acb = { .if_id = if_id };
 	union mux_type_cmdh cmdh;
 	int ret = 0;
 
-	acb->if_id = if_id;
-	ret = ipc_mux_acb_alloc(ipc_mux);
+	/* Nobody answers any more. */
+	if (ipc_mux->imem->phase == IPC_P_OFF_REQ)
+		return -ENODEV;
+
+	ret = ipc_mux_acb_alloc(ipc_mux, &acb);
 	if (ret)
 		return ret;
 
 	if (ipc_mux->protocol == MUX_LITE) {
-		cmdh.ack_lite = ipc_mux_lite_add_cmd(ipc_mux, cmd_type, acb,
+		cmdh.ack_lite = ipc_mux_lite_add_cmd(ipc_mux, cmd_type, &acb,
 						     param, res_size);
 
 		if (respond)
@@ -165,15 +174,15 @@ int ipc_mux_dl_acb_send_cmds(struct iosm_mux *ipc_mux, u32 cmd_type, u8 if_id,
 					cpu_to_le32(transaction_id);
 	} else {
 		/* Initialize the ACB header. */
-		ipc_mux_acb_init(ipc_mux);
-		cmdh.ack_aggr = ipc_mux_acb_add_cmd(ipc_mux, cmd_type, param,
-						    res_size);
+		ipc_mux_acb_init(ipc_mux, &acb);
+		cmdh.ack_aggr = ipc_mux_acb_add_cmd(ipc_mux, cmd_type, &acb,
+						    param, res_size);
 
 		if (respond)
 			cmdh.ack_aggr->transaction_id =
 					cpu_to_le32(transaction_id);
 	}
-	ret = ipc_mux_acb_send(ipc_mux, blocking);
+	ret = ipc_mux_acb_send(ipc_mux, &acb, blocking);
 
 	return ret;
 }
@@ -721,9 +730,12 @@ adb_decode_err:
  *                      depending on Header.
  * @ipc_mux:            Pointer to MUX data-struct
  * @skb:                Pointer to ipc_skb.
+ *
+ * Returns: true if the packet carried datagrams, false for MUX commands.
  */
-void ipc_mux_dl_decode(struct iosm_mux *ipc_mux, struct sk_buff *skb)
+bool ipc_mux_dl_decode(struct iosm_mux *ipc_mux, struct sk_buff *skb)
 {
+	bool datagrams = false;
 	u32 signature;
 
 	/* The CP has completed this TD. Decode and clone CPU-owned data. */
@@ -738,9 +750,11 @@ void ipc_mux_dl_decode(struct iosm_mux *ipc_mux, struct sk_buff *skb)
 	switch (signature) {
 	case IOSM_AGGR_MUX_SIG_ADBH:	/* Aggregated Data Block Header */
 		mux_dl_adb_decode(ipc_mux, skb);
+		datagrams = true;
 		break;
 	case IOSM_AGGR_MUX_SIG_ADGH:
 		ipc_mux_dl_adgh_decode(ipc_mux, skb);
+		datagrams = true;
 		break;
 	case MUX_SIG_FCTH:
 		ipc_mux_dl_fcth_decode(ipc_mux, skb->data);
@@ -758,6 +772,8 @@ void ipc_mux_dl_decode(struct iosm_mux *ipc_mux, struct sk_buff *skb)
 
 free_skb:
 	dev_kfree_skb(skb);
+
+	return datagrams;
 }
 
 static int ipc_mux_ul_skb_alloc(struct iosm_mux *ipc_mux,
@@ -1545,6 +1561,16 @@ static int ipc_mux_tq_ul_trigger_encode(struct iosm_imem *ipc_imem, int arg,
 	struct iosm_mux *ipc_mux = ipc_imem->mux;
 	bool ul_data_pend = false;
 
+	if (!ipc_mux)
+		return 0;
+
+	/* Reset the debounce flag before looking at the queues. A packet which
+	 * is added later triggers this function again.
+	 */
+	ipc_mux->ev_mux_net_transmit_pending = false;
+	/* Pairs with the barrier in ipc_mux_ul_trigger_encode(). */
+	smp_mb();
+
 	/* Add session UL data to a ADB and ADGH */
 	ul_data_pend = ipc_mux_ul_data_encode(ipc_mux);
 	if (ul_data_pend) {
@@ -1554,8 +1580,6 @@ static int ipc_mux_tq_ul_trigger_encode(struct iosm_imem *ipc_imem, int arg,
 		/* Delay the doorbell irq */
 		ipc_imem_td_update_timer_start(ipc_mux->imem);
 	}
-	/* reset the debounce flag */
-	ipc_mux->ev_mux_net_transmit_pending = false;
 
 	return 0;
 }
@@ -1593,21 +1617,25 @@ int ipc_mux_ul_trigger_encode(struct iosm_mux *ipc_mux, int if_id,
 		goto out;
 	}
 
-	/* Add skb to the uplink skb accumulator. */
+	dev_dbg(ipc_mux->dev, "mux ul if[%d] qlen=%d/%u, len=%d/%d, prio=%d",
+		if_id, skb_queue_len(&session->ul_list), session->ul_list.qlen,
+		skb->len, skb->truesize, skb->priority);
+
+	/* Add skb to the uplink skb accumulator, which owns it from here on. */
 	skb_queue_tail(&session->ul_list, skb);
+
+	/* Pairs with the barrier in ipc_mux_tq_ul_trigger_encode(). */
+	smp_mb();
 
 	/* Inform the IPC kthread to pass uplink IP packets to CP. */
 	if (!ipc_mux->ev_mux_net_transmit_pending) {
 		ipc_mux->ev_mux_net_transmit_pending = true;
-		ret = ipc_task_queue_send_task(ipc_mux->imem,
-					       ipc_mux_tq_ul_trigger_encode, 0,
-					       NULL, 0, false);
-		if (ret)
-			goto out;
+		/* If this fails the packet waits for the next trigger. */
+		if (ipc_task_queue_send_task(ipc_mux->imem,
+					     ipc_mux_tq_ul_trigger_encode, 0,
+					     NULL, 0, false))
+			ipc_mux->ev_mux_net_transmit_pending = false;
 	}
-	dev_dbg(ipc_mux->dev, "mux ul if[%d] qlen=%d/%u, len=%d/%d, prio=%d",
-		if_id, skb_queue_len(&session->ul_list), session->ul_list.qlen,
-		skb->len, skb->truesize, skb->priority);
 	ret = 0;
 out:
 	return ret;

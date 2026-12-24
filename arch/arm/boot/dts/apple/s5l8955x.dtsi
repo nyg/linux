@@ -393,6 +393,30 @@
 			status = "disabled";
 		};
 
+		/*
+		 * ADT /arm-io/spi1: "spi-1,samsung" at 0x2100000, IRQ 29,
+		 * clock-gates 0x1b = power state 0x3a (0xf1010e8).  The iPad
+		 * 4's board device is the CS42L81 audio codec (control port).
+		 */
+		spi1_ps: spi1-ps@f1010e8 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf1010e8 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "spi1_ps";
+			status = "disabled";
+		};
+
+		spi1: spi@2100000 {
+			compatible = "apple,s5l8955x-spi", "apple,s5l8940x-spi";
+			reg = <0x2100000 0x1000>;
+			interrupts = <29>;
+			clocks = <&spi1_ps>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		/* SPI3 (ADT /arm-io/spi3, IRQ 31), the A5's controller. */
 		spi3: spi@2300000 {
 			compatible = "apple,s5l8940x-spi";
@@ -469,6 +493,15 @@
 			status = "disabled";
 		};
 
+		i2s0_ps: i2s0-ps@f1010a4 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf1010a4 0x4>;
+			clocks = <&audio_ps>;
+			clock-output-names = "i2s0-ps";
+			status = "disabled";
+		};
+
 		i2s1_ps: i2s1-ps@f1010a8 {
 			compatible = "apple,s5l8940x-pmgr-clk-gate";
 			#clock-cells = <0>;
@@ -509,6 +542,29 @@
 			#clock-cells = <0>;
 			#sound-dai-cells = <0>;
 			apple,dma-channel = <0x23 0xb>;
+			apple,nco-reference-hz = <342000000>;
+			status = "disabled";
+		};
+
+		/*
+		 * The microphone/codec path: I2S0 is the data port of the
+		 * CS42L81 on SPI1, with its 12 MHz MCLK on switch pin 0 from
+		 * NCO 0.  I2S0 is the clock master: its BCLK/LRCK come from
+		 * NCO 0 at 32 fs and its MCLK pin (nclk / 2) clocks the codec.
+		 * CDMA channel 0x1c (request 0) drains the RX FIFO.
+		 */
+		audio_mic: audio-controller@4190000 {
+			compatible = "apple,s5l8955x-i2s-audio";
+			reg = <0x4190000 0x1000>, <0x41e0000 0x1000>,
+			      <0x41a0000 0x1000>, <0xfa01000 0x1000>,
+			      <0xf1002b0 0x70>, <0x7000000 0x2d000>;
+			reg-names = "i2s", "mcs", "acs", "switch", "nco", "cdma";
+			clocks = <&i2s0_ps>, <&cdma_ps>;
+			clock-names = "i2s", "cdma";
+			#clock-cells = <0>;
+			#sound-dai-cells = <0>;
+			apple,dma-channel = <0x1b 0x1>;
+			apple,capture-dma-channel = <0x1c 0x0>;
 			apple,nco-reference-hz = <342000000>;
 			status = "disabled";
 		};
