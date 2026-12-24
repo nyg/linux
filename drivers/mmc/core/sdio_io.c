@@ -324,7 +324,9 @@ static int sdio_io_rw_ext_helper(struct sdio_func *func, int write,
 	if (func->card->cccr.multi_block && (size > sdio_max_byte_size(func))) {
 		/* Blocks per command is limited by host count, host transfer
 		 * size and the maximum for IO_RW_EXTENDED of 511 blocks. */
-		max_blocks = min(func->card->host->max_blk_count, 511u);
+		max_blocks = min3(func->card->host->max_blk_count,
+				  func->card->host->max_req_size / func->cur_blksize,
+				  511u);
 
 		while (remainder >= func->cur_blksize) {
 			unsigned blocks;
