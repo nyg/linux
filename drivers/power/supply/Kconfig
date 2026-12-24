@@ -1038,6 +1038,14 @@ config CHARGER_SMB347
 	  Say Y to include support for Summit Microelectronics SMB345,
 	  SMB347 or SMB358 Battery Charger.
 
+config CHARGER_SM5701
+	tristate "Silicon Mitus SM5701 battery charger"
+	depends on I2C && GPIOLIB && EXTCON
+	help
+	  Say Y to include support for the charger in the Silicon Mitus
+	  SM5701, as in the Samsung Galaxy Tab A 7.0 (SM-T280). The cable
+	  type comes from an extcon device such as the SM5504.
+
 config CHARGER_TPS65090
 	tristate "TPS65090 battery charger driver"
 	depends on MFD_TPS65090
