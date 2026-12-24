@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config WLAN_VENDOR_SPRD
+	bool "Spreadtrum devices"
+	default y
+	help
+	  If you have a wireless chip belonging to this class, say Y.
+
+	  Note that the answer to this question doesn't directly affect the
+	  kernel: saying N will just cause the configurator to skip all the
+	  questions about these chips. If you say Y, you will be asked for
+	  your specific chip in the following questions.
+
+if WLAN_VENDOR_SPRD
+
+config SC2331
+	tristate "Spreadtrum SC2331 (Marlin) SDIO WLAN support"
+	depends on CFG80211 && MMC && OF && GPIOLIB
+	depends on PWRSEQ_SC2331 || !PWRSEQ_SC2331
+	select FW_LOADER
+	help
+	  Station mode of the 2.4 GHz WLAN in the Spreadtrum SC2331 combo
+	  chip, as found in tablets and phones with the SC7730. The chip needs
+	  firmware and board settings that can't be redistributed, see
+	  Documentation/devicetree/bindings/net/wireless/sprd,sc2331-wlan.yaml.
+
+	  It also needs its power sequence, PWRSEQ_SC2331.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called sc2331.
+
+endif # WLAN_VENDOR_SPRD
