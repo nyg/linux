@@ -162,6 +162,10 @@ static int sc2331_probe(struct sdio_func *func, const struct sdio_device_id *id)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to enable the function\n");
 
+	ret = sc2331_fw_start(sdio);
+	if (ret)
+		goto err_disable;
+
 	sdio->wlan = sc2331_wlan_register(sdio);
 	if (IS_ERR(sdio->wlan)) {
 		ret = PTR_ERR(sdio->wlan);

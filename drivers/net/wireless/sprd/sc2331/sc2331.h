@@ -33,6 +33,8 @@ int sc2331_chn_write(struct sc2331_sdio *sdio, unsigned int chn, const void *buf
 		     int len);
 int sc2331_wake(struct sc2331_sdio *sdio);
 
+int sc2331_fw_start(struct sc2331_sdio *sdio);
+
 struct sc2331 *sc2331_wlan_register(struct sc2331_sdio *sdio);
 void sc2331_wlan_unregister(struct sc2331 *sc);
 void sc2331_wlan_irq(struct sc2331 *sc);
