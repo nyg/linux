@@ -295,6 +295,11 @@
 	status = "okay";
 };
 
+/* Samsung's kernels for this tablet count the days from 2015 on */
+&pmic_rtc {
+	sprd,epoch-year = <2015>;
+};
+
 &{/soc} {
 	/* Upload magic and restart reason for sboot, in IRAM0 */
 	inform@1a00 {
