@@ -32,6 +32,13 @@ properties:
   '#sound-dai-cells':
     const: 0
 
+  sprd,internal-headset-detect:
+    type: boolean
+    description:
+      The headphone jack is wired to the headset detector and the ground
+      switch of the PMIC. The detector reports a plug on line 8 of the PMIC's
+      EIC, active high.
+
 required:
   - compatible
   - reg
