@@ -264,7 +264,7 @@
 		/* GPU_TOP and MM_TOP power domains (mach-sprd/pm-domains.c) */
 		pmu_domains: power-controller@402b0000 {
 			compatible = "sprd,sc7730-pmu-domains";
-			reg = <0x402b0000 0x100>, <0x402e0000 0x4>;
+			reg = <0x402b0000 0x200>, <0x402e0000 0x4>;
 			reg-names = "pmu", "aon-apb";
 			#power-domain-cells = <1>;
 		};
