@@ -68,6 +68,7 @@
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_managed.h>
 #include <drm/drm_modeset_helper_vtables.h>
+#include <drm/drm_of.h>
 #include <drm/drm_plane.h>
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
@@ -900,6 +901,7 @@ static int sprd_dispc_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct drm_device *drm;
+	enum drm_panel_orientation orientation;
 	struct sprd_dispc *d;
 	int irq, ret;
 
@@ -1020,6 +1022,12 @@ static int sprd_dispc_probe(struct platform_device *pdev)
 	drm_connector_helper_add(&d->connector, &sprd_dispc_connector_helper_funcs);
 	d->connector.display_info.width_mm = d->mode.width_mm;
 	d->connector.display_info.height_mm = d->mode.height_mm;
+	ret = drm_of_get_panel_orientation(dev->of_node, &orientation);
+	if (ret)
+		return dev_err_probe(dev, ret, "invalid panel rotation\n");
+	ret = drm_connector_set_panel_orientation(&d->connector, orientation);
+	if (ret)
+		return ret;
 	ret = drm_connector_attach_encoder(&d->connector, &d->encoder);
 	if (ret)
 		return ret;
