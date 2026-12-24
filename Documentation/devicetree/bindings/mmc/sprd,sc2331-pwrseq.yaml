@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mmc/sprd,sc2331-pwrseq.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Spreadtrum SC2331 WLAN/Bluetooth chip power sequence
+
+maintainers:
+  - nyg <nyg@users.noreply.github.com>
+
+description:
+  The SC2331 ("Marlin") answers on its SDIO bus only once a loader runs on it,
+  which its boot ROM takes over a UART. The node is a child of that UART and
+  the mmc-pwrseq of the SDIO host.
+
+allOf:
+  - $ref: /schemas/serial/serial-peripheral-props.yaml#
+
+properties:
+  compatible:
+    const: sprd,sc2331-pwrseq
+
+  clocks:
+    items:
+      - description: 32 kHz sleep clock
+
+  firmware-name:
+    maxItems: 1
+    description: Loader (FDL1) to send to the boot ROM
+
+  reset-gpios:
+    maxItems: 1
+
+  vddcon-supply:
+    description: Core supply
+
+  vddwifipa-supply:
+    description: Supply of the WLAN power amplifier
+
+required:
+  - compatible
+  - clocks
+  - reset-gpios
+  - vddcon-supply
+  - vddwifipa-supply
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    serial {
+        mcu {
+            compatible = "sprd,sc2331-pwrseq";
+            clocks = <&clk_aux0>;
+            reset-gpios = <&gpio 230 GPIO_ACTIVE_LOW>;
+            vddcon-supply = <&vddcon>;
+            vddwifipa-supply = <&vddwifipa>;
+        };
+    };
+...
