@@ -12,7 +12,8 @@ maintainers:
 description:
   The SC2331 ("Marlin") answers on its SDIO bus only once a loader runs on it,
   which its boot ROM takes over a UART. The node is a child of that UART and
-  the mmc-pwrseq of the SDIO host.
+  the mmc-pwrseq of the SDIO host. The firmware that the loader starts has its
+  Bluetooth on the same UART.
 
 allOf:
   - $ref: /schemas/serial/serial-peripheral-props.yaml#
@@ -38,6 +39,22 @@ properties:
   vddwifipa-supply:
     description: Supply of the WLAN power amplifier
 
+  bluetooth:
+    type: object
+    $ref: /schemas/net/bluetooth/bluetooth-controller.yaml#
+    description: Present if Bluetooth is wired up on this board
+    properties:
+      firmware-name:
+        maxItems: 1
+        description: Board settings of the Bluetooth part, 196 bytes
+
+      local-bd-address: true
+
+    required:
+      - firmware-name
+
+    additionalProperties: false
+
 required:
   - compatible
   - clocks
@@ -58,6 +75,10 @@ examples:
             reset-gpios = <&gpio 230 GPIO_ACTIVE_LOW>;
             vddcon-supply = <&vddcon>;
             vddwifipa-supply = <&vddwifipa>;
+
+            bluetooth {
+                firmware-name = "vendor/board/sc2331-bt.bin";
+            };
         };
     };
 ...
