@@ -365,7 +365,7 @@
 	sprd,epoch-year = <2015>;
 };
 
-/* SC2331 "Marlin": its boot ROM is on the UART, WLAN on SDIO1 */
+/* SC2331 "Marlin": its boot ROM and Bluetooth are on the UART, WLAN on SDIO1 */
 &uart0 {
 	status = "okay";
 
@@ -375,6 +375,10 @@
 		reset-gpios = <&gpio 230 GPIO_ACTIVE_LOW>;
 		vddcon-supply = <&vddcon>;
 		vddwifipa-supply = <&vddwifipa>;
+
+		bluetooth {
+			firmware-name = "samsung/gtexswifi/sc2331-bt.bin";
+		};
 	};
 };
 
