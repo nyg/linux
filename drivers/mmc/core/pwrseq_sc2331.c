@@ -9,7 +9,8 @@
  *	0x7e, be16 type, be16 length, payload, be16 CRC, 0x7e
  *
  * with 0x7e and 0x7d escaped in between, each answered with an ACK frame.
- * The WLAN driver loads the main firmware through FDL1 over SDIO.
+ * The WLAN driver loads the main firmware through FDL1 over SDIO. That firmware
+ * uses the same UART for Bluetooth, see mmc_pwrseq_sc2331_uart().
  */
 
 #include <linux/bits.h>
@@ -20,6 +21,7 @@
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
 #include <linux/mmc/host.h>
+#include <linux/mmc/sc2331.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
@@ -294,6 +296,9 @@ static void mmc_pwrseq_sc2331_post_power_on(struct mmc_host *host)
 	gpiod_set_value_cansleep(seq->reset, 0);
 	usleep_range(1000, 2000);
 
+	/* the Bluetooth driver leaves its own behind */
+	serdev_device_set_drvdata(seq->serdev, seq);
+	serdev_device_set_client_ops(seq->serdev, &sc2331_serdev_ops);
 	ret = serdev_device_open(seq->serdev);
 	if (ret) {
 		dev_err(dev, "failed to open the UART: %d\n", ret);
@@ -331,6 +336,28 @@ static const struct mmc_pwrseq_ops mmc_pwrseq_sc2331_ops = {
 	.power_off = mmc_pwrseq_sc2331_power_off,
 };
 
+/**
+ * mmc_pwrseq_sc2331_uart() - the UART of the SC2331 on an SDIO host
+ * @host: the host
+ *
+ * The caller may use it with its own client ops and driver data while the chip
+ * is powered, that is, as long as the SDIO card is there.
+ *
+ * Return: the serdev device, or NULL if the host's chip is another one.
+ */
+struct serdev_device *mmc_pwrseq_sc2331_uart(struct mmc_host *host)
+{
+	if (!host->pwrseq || host->pwrseq->ops != &mmc_pwrseq_sc2331_ops)
+		return NULL;
+	return to_pwrseq_sc2331(host->pwrseq)->serdev;
+}
+EXPORT_SYMBOL_GPL(mmc_pwrseq_sc2331_uart);
+
+static void mmc_pwrseq_sc2331_unregister(void *pwrseq)
+{
+	mmc_pwrseq_unregister(pwrseq);
+}
+
 static int mmc_pwrseq_sc2331_probe(struct serdev_device *serdev)
 {
 	struct device *dev = &serdev->dev;
@@ -362,20 +389,14 @@ static int mmc_pwrseq_sc2331_probe(struct serdev_device *serdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "no supplies\n");
 
-	serdev_device_set_drvdata(serdev, seq);
-	serdev_device_set_client_ops(serdev, &sc2331_serdev_ops);
-
 	seq->pwrseq.dev = dev;
 	seq->pwrseq.ops = &mmc_pwrseq_sc2331_ops;
 	seq->pwrseq.owner = THIS_MODULE;
-	return mmc_pwrseq_register(&seq->pwrseq);
-}
-
-static void mmc_pwrseq_sc2331_remove(struct serdev_device *serdev)
-{
-	struct mmc_pwrseq_sc2331 *seq = serdev_device_get_drvdata(serdev);
-
-	mmc_pwrseq_unregister(&seq->pwrseq);
+	ret = mmc_pwrseq_register(&seq->pwrseq);
+	if (ret)
+		return ret;
+	return devm_add_action_or_reset(dev, mmc_pwrseq_sc2331_unregister,
+					&seq->pwrseq);
 }
 
 static const struct of_device_id mmc_pwrseq_sc2331_of_match[] = {
@@ -386,7 +407,6 @@ MODULE_DEVICE_TABLE(of, mmc_pwrseq_sc2331_of_match);
 
 static struct serdev_device_driver mmc_pwrseq_sc2331_driver = {
 	.probe = mmc_pwrseq_sc2331_probe,
-	.remove = mmc_pwrseq_sc2331_remove,
 	.driver = {
 		.name = "pwrseq_sc2331",
 		.of_match_table = mmc_pwrseq_sc2331_of_match,
