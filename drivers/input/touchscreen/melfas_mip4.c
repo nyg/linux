@@ -340,6 +340,16 @@ static int mip4_query_device(struct mip4_ts *ts)
 		dev_dbg(&ts->client->dev, "ppm_x: %d, ppm_y: %d\n",
 			ts->ppm_x, ts->ppm_y);
 
+		/*
+		 * Some chips report no resolution (0), and now and then a
+		 * stray value for one axis. User space ignores a touchscreen
+		 * that has a resolution for one axis only.
+		 */
+		if (!ts->ppm_x || !ts->ppm_y) {
+			ts->ppm_x = 0;
+			ts->ppm_y = 0;
+		}
+
 		/* Key ts */
 		if (ts->node_key > 0)
 			ts->key_num = ts->node_key;
