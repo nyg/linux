@@ -16,6 +16,7 @@ config SC2331
 	tristate "Spreadtrum SC2331 (Marlin) SDIO WLAN support"
 	depends on CFG80211 && MMC && OF && GPIOLIB
 	depends on PWRSEQ_SC2331 || !PWRSEQ_SC2331
+	select AUXILIARY_BUS
 	select FW_LOADER
 	help
 	  Station mode of the 2.4 GHz WLAN in the Spreadtrum SC2331 combo
@@ -23,7 +24,8 @@ config SC2331
 	  firmware and board settings that can't be redistributed, see
 	  Documentation/devicetree/bindings/net/wireless/sprd,sc2331-wlan.yaml.
 
-	  It also needs its power sequence, PWRSEQ_SC2331.
+	  It also needs its power sequence, PWRSEQ_SC2331. The chip's
+	  Bluetooth has a driver of its own, BT_SC2331.
 
 	  To compile this driver as a module, choose M here: the module will be
 	  called sc2331.

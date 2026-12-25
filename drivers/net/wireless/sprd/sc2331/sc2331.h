@@ -3,10 +3,12 @@
 #define _SC2331_H
 
 #include <linux/bits.h>
+#include <linux/mutex.h>
 #include <linux/types.h>
 
 struct gpio_desc;
 struct sc2331;
+struct sc2331_bt;
 struct sdio_func;
 
 /* SDIO channels, named from the host's side; 0 to 2 are free for sending */
@@ -22,8 +24,10 @@ struct sc2331_sdio {
 	struct gpio_desc *wake;		/* a rising edge wakes the chip */
 	struct gpio_desc *wake_ack;	/* pulses once it is awake */
 	unsigned long awake_until;	/* jiffies */
+	struct mutex wake_lock;		/* WLAN and Bluetooth both wake it */
 	int irq;
 	struct sc2331 *wlan;
+	struct sc2331_bt *bt;
 };
 
 int sc2331_chn_status(struct sc2331_sdio *sdio, u16 *status);

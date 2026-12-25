@@ -11,6 +11,9 @@
  *
  * It raises a GPIO of its own instead of the SDIO interrupt when it has
  * something to say, and sleeps when idle, see sc2331_wake().
+ *
+ * Bluetooth is in the same firmware but on the chip's UART. It has a driver of
+ * its own, for the auxiliary device this one creates.
  */
 
 #include <linux/delay.h>
@@ -19,12 +22,15 @@
 #include <linux/iopoll.h>
 #include <linux/mmc/card.h>
 #include <linux/mmc/host.h>
+#include <linux/mmc/sc2331.h>
 #include <linux/mmc/sdio_func.h>
 #include <linux/mmc/sdio_ids.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
 #include <linux/pm.h>
+#include <linux/serdev.h>
+#include <linux/slab.h>
 
 #include "sc2331.h"
 
@@ -103,6 +109,8 @@ int sc2331_wake(struct sc2331_sdio *sdio)
 {
 	int ack, ret;
 
+	guard(mutex)(&sdio->wake_lock);
+
 	if (time_before(jiffies, sdio->awake_until) ||
 	    gpiod_get_value_cansleep(sdio->wake_ack))
 		return 0;
@@ -114,6 +122,73 @@ int sc2331_wake(struct sc2331_sdio *sdio)
 	if (!ret)
 		sdio->awake_until = jiffies + msecs_to_jiffies(SC2331_AWAKE_MS);
 	return ret;
+}
+
+static int sc2331_bt_wake(struct sc2331_bt *bt)
+{
+	return sc2331_wake(dev_get_drvdata(bt->adev.dev.parent));
+}
+
+static void sc2331_bt_release(struct device *dev)
+{
+	struct sc2331_bt *bt = to_sc2331_bt(to_auxiliary_dev(dev));
+
+	of_node_put(dev->of_node);
+	kfree(bt);
+}
+
+/* WLAN works without Bluetooth, so nothing here is fatal */
+static void sc2331_bt_register(struct sc2331_sdio *sdio)
+{
+	struct device *dev = &sdio->func->dev;
+	struct serdev_device *uart;
+	struct device_node *np;
+	struct sc2331_bt *bt;
+	int ret;
+
+	uart = mmc_pwrseq_sc2331_uart(sdio->func->card->host);
+	if (!uart)
+		return;
+	np = of_get_child_by_name(uart->dev.of_node, "bluetooth");
+	if (!np)
+		return;
+
+	bt = kzalloc_obj(*bt);
+	if (!bt) {
+		of_node_put(np);
+		return;
+	}
+	bt->uart = uart;
+	bt->wake = sc2331_bt_wake;
+	bt->adev.name = "bt";
+	bt->adev.dev.parent = dev;
+	bt->adev.dev.release = sc2331_bt_release;
+	device_set_node(&bt->adev.dev, of_fwnode_handle(np));
+
+	ret = auxiliary_device_init(&bt->adev);
+	if (ret) {
+		of_node_put(np);
+		kfree(bt);
+		goto err;
+	}
+	ret = auxiliary_device_add(&bt->adev);
+	if (ret) {
+		auxiliary_device_uninit(&bt->adev);
+		goto err;
+	}
+	sdio->bt = bt;
+	return;
+
+err:
+	dev_err(dev, "failed to add the Bluetooth device: %d\n", ret);
+}
+
+static void sc2331_bt_unregister(struct sc2331_sdio *sdio)
+{
+	if (!sdio->bt)
+		return;
+	auxiliary_device_delete(&sdio->bt->adev);
+	auxiliary_device_uninit(&sdio->bt->adev);
 }
 
 static irqreturn_t sc2331_irq(int irq, void *data)
@@ -138,6 +213,9 @@ static int sc2331_probe(struct sdio_func *func, const struct sdio_device_id *id)
 		return -ENOMEM;
 	sdio->func = func;
 	sdio->awake_until = jiffies;
+	ret = devm_mutex_init(dev, &sdio->wake_lock);
+	if (ret)
+		return ret;
 	sdio_set_drvdata(func, sdio);
 
 	/* low until the firmware runs: it does not start with the line high */
@@ -177,6 +255,8 @@ static int sc2331_probe(struct sdio_func *func, const struct sdio_device_id *id)
 		dev_err(dev, "failed to request the interrupt: %d\n", ret);
 		goto err_unregister;
 	}
+
+	sc2331_bt_register(sdio);
 	return 0;
 
 err_unregister:
@@ -192,6 +272,7 @@ static void sc2331_remove(struct sdio_func *func)
 {
 	struct sc2331_sdio *sdio = sdio_get_drvdata(func);
 
+	sc2331_bt_unregister(sdio);
 	free_irq(sdio->irq, sdio);
 	sc2331_wlan_unregister(sdio->wlan);
 	sdio_claim_host(func);
