@@ -412,6 +412,19 @@ config BT_MTKSDIO
 	  Say Y here to compile support for MediaTek Bluetooth SDIO devices
 	  into the kernel or say M to compile it as module (btmtksdio).
 
+config BT_SC2331
+	tristate "Spreadtrum SC2331 (Marlin) Bluetooth driver"
+	depends on SC2331
+	depends on SERIAL_DEV_BUS
+	select FW_LOADER
+	help
+	  Bluetooth of the Spreadtrum SC2331 WLAN/Bluetooth chip, as found in
+	  tablets and phones with the SC7730. The chip's WLAN driver, SC2331,
+	  starts the firmware for both.
+
+	  Say Y here to compile support for the Bluetooth of the SC2331 into
+	  the kernel or say M to compile it as module (btsc2331).
+
 config BT_MTKUART
 	tristate "MediaTek HCI UART driver"
 	depends on BT_HCIUART
