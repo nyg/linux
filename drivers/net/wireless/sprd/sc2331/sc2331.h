@@ -3,6 +3,7 @@
 #define _SC2331_H
 
 #include <linux/bits.h>
+#include <linux/if_ether.h>
 #include <linux/mutex.h>
 #include <linux/types.h>
 
@@ -26,6 +27,7 @@ struct sc2331_sdio {
 	unsigned long awake_until;	/* jiffies */
 	struct mutex wake_lock;		/* WLAN and Bluetooth both wake it */
 	int irq;
+	u8 mac[ETH_ALEN];		/* zero without one in the device tree */
 	struct sc2331 *wlan;
 	struct sc2331_bt *bt;
 };

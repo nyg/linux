@@ -1122,7 +1122,10 @@ struct sc2331 *sc2331_wlan_register(struct sc2331_sdio *sdio)
 	sc->wdev.netdev = ndev;
 	sc->wdev.iftype = NL80211_IFTYPE_STATION;
 	/* the chip has no address of its own */
-	eth_hw_addr_random(ndev);
+	if (is_valid_ether_addr(sdio->mac))
+		eth_hw_addr_set(ndev, sdio->mac);
+	else
+		eth_hw_addr_random(ndev);
 	netif_carrier_off(ndev);
 
 	/* have the thread wake the chip and read what it said so far */

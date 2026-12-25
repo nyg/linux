@@ -28,6 +28,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
+#include <linux/of_net.h>
 #include <linux/pm.h>
 #include <linux/serdev.h>
 #include <linux/slab.h>
@@ -228,6 +229,11 @@ static int sc2331_probe(struct sdio_func *func, const struct sdio_device_id *id)
 	sdio->irq = of_irq_get(dev->of_node, 0);
 	if (sdio->irq <= 0)
 		return dev_err_probe(dev, sdio->irq ?: -ENXIO, "no interrupt\n");
+
+	/* before the firmware starts: the chip takes it once per power-up */
+	ret = of_get_mac_address(dev->of_node, sdio->mac);
+	if (ret == -EPROBE_DEFER)
+		return dev_err_probe(dev, ret, "no MAC address yet\n");
 
 	/* the vendor kernel sends 512 bytes as a block, never in byte mode */
 	func->card->quirks |= MMC_QUIRK_BROKEN_BYTE_MODE_512;
